@@ -3,6 +3,7 @@
 #pragma once
 #include <cstdint>
 #include <cstdio>
+#include <unordered_map>
 #include <vector>
 #include "mathx.h"
 
@@ -37,22 +38,57 @@ struct RoomBox {
   V3 centre{};
 };
 
+// General helpers shared with the mapper.
+uint64_t gridKey(V3 p, float size);
+V3 transform(const M4& m, V3 p);
+
 class ReconMap {
  public:
-  static constexpr float kVoxel = 0.02f;       // 2 cm grid
+  static constexpr float kVoxel = 0.025f;      // 2.5 cm grid
   static constexpr float kMinRange = 0.20f;    // metres
   static constexpr float kMaxRange = 6.0f;
   static constexpr int kMinConfidence = 100;   // 0..255
   static constexpr float kMinHits = 3;         // sightings before a point is trusted
-  static constexpr size_t kMaxPoints = 1000000;
+  static constexpr size_t kMaxPoints = 2000000;
   static constexpr size_t kBlock = 4096;       // GPU upload granularity
+  static constexpr float kCell = 0.10f;        // "already scanned" memory, 10 cm cells
+  static constexpr float kDone = 260;          // evidence needed to call a cell finished
+
+  struct Cell { float quality = 0; uint8_t missing = 0; };
+  struct Seen { int valid = 0, known = 0; };   // pixels with depth / already scanned
 
   ReconMap();
   void clear();
 
   // Adds a depth frame taken from the given camera-to-world pose. The camera uses
   // the OpenGL convention: +X image right, +Y up, looking along -Z.
-  void integrate(const DepthFrame& f, const M4& pose);
+  // Surfaces that were already scanned well are skipped.
+  Seen integrate(const DepthFrame& f, const M4& pose);
+  // Forgets surfaces the camera now clearly sees through, such as a moved chair.
+  // Returns the number of removed points. Call about twice a second.
+  // Cleaning the point list is slow, so it only happens when flush is set.
+  size_t removeVanished(const DepthFrame& f, const M4& pose, bool flush);
+  // Forgets everything for which inside(point) is true.
+  template <class F> void erase(F inside) {
+    std::vector<uint8_t> drop(points_.size());
+    for (size_t i = 0; i < points_.size(); i++) {
+      V3 p{points_[i].x, points_[i].y, points_[i].z};
+      drop[i] = inside(p);
+      if (drop[i]) cells_.erase(gridKey(p, kCell));
+    }
+    compact(drop);
+  }
+  // Adds another map, moved by the given transform.
+  void absorb(const ReconMap& other, const M4& toThis);
+  size_t trusted() const {                     // points confirmed by several sightings
+    size_t n = 0;
+    for (auto& p : points_) n += p.hits >= kMinHits;
+    return n;
+  }
+  bool known(V3 p) const;                      // scanned well at this spot
+  bool near(V3 p) const;                       // any surface in or next to this cell
+  bool write(FILE* f) const;
+  bool read(FILE* f);
   void addPoint(V3 p, float weight);
 
   const std::vector<MapPoint>& points() const { return points_; }
@@ -72,7 +108,12 @@ class ReconMap {
   std::vector<uint64_t> keys_;     // voxel key of each point
   std::vector<uint32_t> table_;    // open-addressing hash: point index + 1, 0 = empty
   std::vector<uint8_t> dirty_;
+  std::unordered_map<uint64_t, Cell> cells_;
+  std::vector<V3> fresh_;
+  std::vector<uint64_t> gone_;
+  void compact(const std::vector<uint8_t>& drop);
 };
+
 
 // Median depth in metres around the image centre, or 0 when there is no reading.
 float centreDistance(const DepthFrame& f);

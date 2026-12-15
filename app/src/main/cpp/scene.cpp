@@ -104,6 +104,7 @@ GLuint program(const char* vs, const char* fs) {
 
 const float kWhite[4] = {1, 1, 1, 1}, kCyan[4] = {0.3f, 0.95f, 1, 1};
 const float kYellow[4] = {1, 0.85f, 0.2f, 1}, kDark[4] = {0, 0, 0, 0.65f};
+const float kOrange[4] = {1, 0.6f, 0.25f, 1}, kGrey[4] = {0.6f, 0.6f, 0.65f, 1};
 
 // Seven-segment digits: bits are top, upper-left, upper-right, middle, lower-left,
 // lower-right, bottom.
@@ -132,7 +133,7 @@ bool Scene::initGl() {
   glBufferData(GL_ARRAY_BUFFER, ReconMap::kMaxPoints * sizeof(MapPoint), nullptr, GL_DYNAMIC_DRAW);
   glEnableVertexAttribArray(0);
   glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, sizeof(MapPoint), nullptr);
-  map.markAllDirty();
+  world->map.markAllDirty();
 
   glGenVertexArrays(1, &dynVao_);
   glGenBuffers(1, &dynVbo_);
@@ -140,8 +141,8 @@ bool Scene::initGl() {
 }
 
 void Scene::orbitCamera(M4* view, M4* proj) const {
-  V3 target = room.valid ? room.centre : V3{0, 0, 0};
-  float size = room.valid ? length(room.corner[7] - room.corner[0]) : 4;
+  V3 target = all.valid ? all.centre : V3{0, 0, 0};
+  float size = all.valid ? length(all.corner[7] - all.corner[0]) : 4;
   float aspect = float(w_) / h_;
   float fov = 0.9f, dist = size * 0.62f / std::tan(fov / 2) / std::min(1.f, aspect) * zoom_;
   V3 eye = target + V3{std::cos(pitch_) * std::sin(yaw_), std::sin(pitch_),
@@ -180,17 +181,34 @@ void Scene::draw(const M4& view, const M4& proj, const float* uv) {
   drawPoints();
 
   char t[32];
-  if (orbit && room.valid) {
-    static const int edge[12][2] = {{0, 1}, {2, 3}, {4, 5}, {6, 7}, {0, 2}, {1, 3},
-                                    {4, 6}, {5, 7}, {0, 4}, {1, 5}, {2, 6}, {3, 7}};
-    const V3* c = room.corner;
-    for (auto& e : edge) line3(c[e[0]], c[e[1]], 2, kWhite);
-    snprintf(t, sizeof t, "%.2fm", room.length * scale);
-    label3((c[0] + c[1]) * 0.5f, t, kWhite);
-    snprintf(t, sizeof t, "%.2fm", room.height * scale);
-    label3((c[0] + c[2]) * 0.5f, t, kWhite);
-    snprintf(t, sizeof t, "%.2fm", room.width * scale);
-    label3((c[0] + c[4]) * 0.5f, t, kWhite);
+  const float scale = world->scale;  // correction from sound ranging
+  if (orbit) {
+    for (auto& i : world->items) {
+      drawBox(i.box, 2, kOrange);
+      if (i.room != here) continue;
+      snprintf(t, sizeof t, "%.1fx%.1fx%.1fm", i.box.length() * scale, i.box.width() * scale,
+               i.box.height() * scale);
+      V3 top = i.box.centre();
+      top.y = i.box.y1;
+      label3(top, t, kOrange);
+    }
+    for (auto& r : world->rooms) {
+      bool mine = r.id == here;
+      drawBox(r.box, mine ? 3 : 1.5f, mine ? kWhite : kGrey);
+      snprintf(t, sizeof t, "R%d", r.id);
+      V3 f = r.box.centre();
+      f.y = r.box.y0;
+      label3(f, t, mine ? kWhite : kGrey);
+      const V3 c0 = r.box.corner(0);
+      const float sizes[3] = {r.box.length(), r.box.height(), r.box.width()};
+      for (int k = 0; mine && k < 3; k++) {
+        snprintf(t, sizeof t, "%.2fm", sizes[k] * scale);
+        label3((c0 + r.box.corner(1 << k)) * 0.5f, t, kWhite);
+      }
+    }
+  } else {
+    for (auto& i : world->items)
+      if (i.room == here) drawBox(i.box, 2, kOrange);
   }
   float r = std::max(8.f, std::min(w_, h_) * 0.014f);
   for (size_t i = 0; i < measure_.size(); i++) {
@@ -219,11 +237,22 @@ void Scene::draw(const M4& view, const M4& proj, const float* uv) {
   flush2d();
 }
 
+const Room* Scene::current() const {
+  for (auto& r : world->rooms) if (r.id == here) return &r;
+  return nullptr;
+}
+void Scene::drawBox(const Box& b, float w, const float c[4]) {
+  for (int i = 0; i < 8; i++)
+    for (int bit = 1; bit < 8; bit <<= 1)
+      if (!(i & bit)) line3(b.corner(i), b.corner(i | bit), w, c);
+}
+
 void Scene::drawPoints() {
+  const ReconMap& map = world->map;
   const auto& pts = map.points();
   glBindVertexArray(ptsVao_);
   glBindBuffer(GL_ARRAY_BUFFER, ptsVbo_);
-  auto& dirty = map.dirtyBlocks();
+  auto& dirty = world->map.dirtyBlocks();
   for (size_t b = 0; b < dirty.size(); b++) {  // upload only blocks that changed
     if (!dirty[b]) continue;
     dirty[b] = 0;
@@ -240,9 +269,10 @@ void Scene::drawPoints() {
   glUniformMatrix4fv(glGetUniformLocation(progPts_, "uViewProj"), 1, GL_FALSE, viewProj_.m);
   glUniform3f(glGetUniformLocation(progPts_, "uEye"), eye_.x, eye_.y, eye_.z);
   // Looking down into the room: hide the ceiling so the inside is visible.
-  bool cut = orbit && room.valid && pitch_ > 0.35f && room.height > 1.5f;
-  glUniform4f(glGetUniformLocation(progPts_, "uRange"), room.valid ? room.minY : -1.5f,
-              room.valid ? room.maxY : 1.5f, cut ? room.maxY - 0.2f : 1e6f,
+  const Room* r = current();
+  float lo = r ? r->box.y0 : all.valid ? all.minY : -1.5f, hi = r ? r->box.y1 : all.valid ? all.maxY : 1.5f;
+  bool cut = orbit && pitch_ > 0.35f && hi - lo > 1.5f && (r || all.valid);
+  glUniform4f(glGetUniformLocation(progPts_, "uRange"), lo, hi, cut ? hi - 0.2f : 1e6f,
               colourByHeight ? 1.f : 0.f);
   glUniform2f(glGetUniformLocation(progPts_, "uSize"),
               ReconMap::kVoxel * 1.3f * proj_.m[5] * h_ * 0.5f, ReconMap::kMinHits);
@@ -302,6 +332,18 @@ void Scene::label(float cx, float cy, const char* t, float h, const float c[4]) 
     } else if (*t == '.') {
       line2(x - lw * 0.1f, y + h, x + lw * 0.1f, y + h, lw * 1.3f, c);
       x += gap;
+    } else if (*t == 'x') {
+      float s = w * 0.8f, o = w * 0.1f;
+      line2(x + o, y + h - s, x + o + s, y + h, lw, c);
+      line2(x + o + s, y + h - s, x + o, y + h, lw, c);
+      x += w + gap;
+    } else if (*t == 'R') {
+      line2(x, y, x, y + h, lw, c);
+      line2(x, y, x + w, y, lw, c);
+      line2(x + w, y, x + w, y + h / 2, lw, c);
+      line2(x, y + h / 2, x + w, y + h / 2, lw, c);
+      line2(x + w * 0.3f, y + h / 2, x + w, y + h, lw, c);
+      x += w + gap;
     } else if (*t == 'm') {
       float mw = w * 1.3f, top = y + h * 0.45f;
       line2(x, top, x + mw, top, lw, c);
@@ -338,7 +380,7 @@ void Scene::tap(float px, float py) {
        pose.m[1] * c.x + pose.m[5] * c.y + pose.m[9] * c.z,
        pose.m[2] * c.x + pose.m[6] * c.y + pose.m[10] * c.z};
   V3 hit;
-  if (map.pick(eye_, normalize(d), &hit)) measure_.push_back(hit);
+  if (world->map.pick(eye_, normalize(d), &hit)) measure_.push_back(hit);
 }
 void Scene::drag(float dx, float dy) {
   yaw_ -= dx * 0.006f;
@@ -351,16 +393,13 @@ void Scene::undoMeasure() {
   if (!measure_.empty()) measure_.pop_back();
   if (measure_.size() & 1) measure_.pop_back();
 }
-void Scene::reset() {
-  map.clear();
-  measure_.clear();
-  room = RoomBox();
-  scale = 1;
+void Scene::move(const M4& t) {
+  for (auto& p : measure_) p = transform(t, p);
 }
 std::string Scene::lastMeasure() const {
   if (measure_.size() & 1) return "Tap the second point";
   if (measure_.empty()) return "";
   char t[48];
-  snprintf(t, sizeof t, "Last measurement: %.2f m", length(measure_.back() - measure_[measure_.size() - 2]) * scale);
+  snprintf(t, sizeof t, "Last measurement: %.2f m", length(measure_.back() - measure_[measure_.size() - 2]) * world->scale);
   return t;
 }

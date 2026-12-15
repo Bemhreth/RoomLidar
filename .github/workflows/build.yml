@@ -8,6 +8,11 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: 17 }
+      - name: Test the engine in a simulated house
+        run: |
+          S=app/src/main/cpp
+          g++ -std=c++17 -O3 -I$S tests/house_sim.cpp $S/{recon,places,mapper,autopilot}.cpp -o /tmp/house && /tmp/house
+          g++ -std=c++17 -O2 -I$S tests/sonar_sim.cpp $S/sonar.cpp -o /tmp/sonar && /tmp/sonar
       - run: chmod +x gradlew && ./gradlew assembleDebug
       - uses: actions/upload-artifact@v4
         with:

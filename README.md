@@ -18,23 +18,50 @@ your model at https://developers.google.com/ar/devices. Without it you only get 
 ## Use
 
 1. Move the phone slowly **sideways**, not just turning on the spot: depth comes from movement.
-2. Sweep walls, floor, corners and ceiling. The crosshair shows the distance straight ahead.
-3. Tap two points to measure between them.
-4. **3D view** shows the room with its length, width and height. Drag to turn, pinch to zoom.
+2. Show it all four walls, the floor and the ceiling. It then knows the room and its size.
+3. Walk through the door and carry on: the next room is added to the same place.
+4. Tap two points to measure between them. **3D view** shows rooms (R1, R2...) and objects.
+5. Close the app when you are done; the place is saved on the phone by itself.
 
 | Button | Does |
 |---|---|
 | Pause / Scan | Stops or continues adding points |
-| Sound | Checks distances with echoes (below) |
-| Light | Flashlight, for dark rooms |
-| Colour | Colour by distance or by height |
-| Picture | Camera picture behind the points, or black |
-| Undo / Clear | Removes the last measurement / the whole scan |
+| 3D view / Live | Free 3D view of the map, or through the camera |
+| Auto | The app chooses light, sound and depth source (below) |
 | Save | Writes a `.ply` file for MeshLab, CloudCompare or Blender |
+| Light, Sound | Switch them by hand; this turns Auto off |
+| Colour, Picture | Colour by distance or height; camera picture or black |
+| Undo | Removes the last measurement |
+| Name room | Names the room you are in |
+| Forget | Deletes this place, or all places, from the phone |
+
+### Auto
+
+| Situation | Choice |
+|---|---|
+| Dark | Light on; off again in strong light |
+| Held still, square to a wall, distances not checked yet | Sound check |
+| Dense depth is mostly empty | Adds ARCore's sparse tracking points |
+| Surface already scanned | Skipped |
+
+### Places, rooms and objects
+
+The app remembers patterns seen by the camera together with their 3D positions. On the next visit it
+compares what it sees with every saved place. Two matching views that agree on the position are
+needed before it says "I know this place". It needs texture for this: pictures, shelves, furniture.
+Bare white rooms and rooms that look identical are hard to tell apart.
+
+- A surface that was scanned well is not scanned again. Far-away surfaces count less, so going
+  closer still improves them.
+- If the camera sees through something it remembers, such as a moved chair, that part is forgotten.
+- If two places saved separately turn out to be connected, they are joined.
+- Objects are separate things standing in a room. They get a number and a size, not a name like
+  "chair". Objects that touch count as one.
+- Scans stay in the app's private storage. Nothing is uploaded. Uninstalling deletes them.
 
 ### Sound
 
-Turn the media volume up and press **Sound**; the phone chirps five times a second. Hold it still,
+Turn the media volume up. With Auto on, the phone chirps when you hold it still and square to a wall. Hold it still,
 straight at a bare wall, for a few seconds at about 0.7 m, then 1.5 m, then 2.5 m. Sound then either
 confirms the camera's distances or corrects all displayed and saved lengths. It is one
 number for the whole scan: sound spreads too widely to add detail to the 3D shape. Curtains, sofas
@@ -45,6 +72,9 @@ and noise weaken the echo. Use the phone's own speaker, not headphones.
 | File | Job |
 |---|---|
 | `recon.cpp` | Depth image to 3D points, noise removal, room size, tap picking, PLY |
+| `places.cpp` | View recognition, rooms, objects |
+| `mapper.cpp` | Saved places, position, joining maps |
+| `autopilot.cpp` | Auto mode |
 | `sonar.cpp` | Chirp, echo detection, scale correction |
 | `sonar_io.cpp` | Speaker and microphone (AAudio) |
 | `scene.cpp` | OpenGL ES shaders, labels, 3D viewer |
@@ -56,7 +86,11 @@ Settings to tune (voxel size, range, confidence) are at the top of `ReconMap` in
 
     sudo apt install g++ libgles-dev libegl-dev libgl1-mesa-dri
     S=app/src/main/cpp
-    g++ -std=c++17 -O2 -I$S tests/host_sim.cpp $S/recon.cpp $S/scene.cpp -lEGL -lGLESv2 -o sim && ./sim
+    g++ -std=c++17 -O2 -I$S tests/host_sim.cpp $S/recon.cpp $S/places.cpp $S/scene.cpp -lEGL -lGLESv2 -o sim && ./sim
+    g++ -std=c++17 -O3 -I$S tests/house_sim.cpp $S/recon.cpp $S/places.cpp $S/mapper.cpp $S/autopilot.cpp -o house && ./house
     g++ -std=c++17 -O2 -I$S tests/sonar_sim.cpp $S/sonar.cpp -o sonar && ./sonar
+
+`app/test.keystore` is a throwaway test key with a public password, so that updates install over
+each other. Use your own private key before publishing the app.
 
 `arcore_c_api.h` is Google's, under the Apache 2.0 licence.

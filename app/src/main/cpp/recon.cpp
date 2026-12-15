@@ -1,16 +1,23 @@
 #include "recon.h"
 #include <algorithm>
 
-namespace {
-constexpr size_t kTable = size_t(1) << 21;
-constexpr int kBias = 1 << 20;
-
-uint64_t voxelKey(V3 p) {
-  uint64_t x = uint64_t(int64_t(std::floor(p.x / ReconMap::kVoxel)) + kBias) & 0x1FFFFF;
-  uint64_t y = uint64_t(int64_t(std::floor(p.y / ReconMap::kVoxel)) + kBias) & 0x1FFFFF;
-  uint64_t z = uint64_t(int64_t(std::floor(p.z / ReconMap::kVoxel)) + kBias) & 0x1FFFFF;
+uint64_t gridKey(V3 p, float size) {
+  constexpr int kBias = 1 << 20;
+  uint64_t x = uint64_t(int64_t(std::floor(p.x / size)) + kBias) & 0x1FFFFF;
+  uint64_t y = uint64_t(int64_t(std::floor(p.y / size)) + kBias) & 0x1FFFFF;
+  uint64_t z = uint64_t(int64_t(std::floor(p.z / size)) + kBias) & 0x1FFFFF;
   return x | (y << 21) | (z << 42);
 }
+V3 transform(const M4& m, V3 p) {
+  float o[4];
+  mulPoint(m, p, o);
+  return {o[0], o[1], o[2]};
+}
+
+namespace {
+constexpr size_t kTable = size_t(1) << 22;
+
+uint64_t voxelKey(V3 p) { return gridKey(p, ReconMap::kVoxel); }
 size_t hashKey(uint64_t k) {
   k ^= k >> 33; k *= 0xff51afd7ed558ccdULL;
   k ^= k >> 33; k *= 0xc4ceb9fe1a85ec53ULL;
@@ -50,6 +57,8 @@ void ReconMap::clear() {
   points_.clear();
   keys_.clear();
   dirty_.clear();
+  cells_.clear();
+  gone_.clear();
   std::fill(table_.begin(), table_.end(), 0u);
   pruneAt_ = 250000;
 }
@@ -82,8 +91,10 @@ void ReconMap::addPoint(V3 p, float weight) {
   dirty_[block] = 1;
 }
 
-void ReconMap::integrate(const DepthFrame& f, const M4& pose) {
+ReconMap::Seen ReconMap::integrate(const DepthFrame& f, const M4& pose) {
+  Seen seen;
   if (points_.size() > pruneAt_) prune();
+  V3 eye{pose.m[12], pose.m[13], pose.m[14]};
   for (int v = 1; v < f.height - 1; v++) {
     for (int u = 1; u < f.width - 1; u++) {
       int mm = f.mm(u, v);
@@ -95,19 +106,133 @@ void ReconMap::integrate(const DepthFrame& f, const M4& pose) {
       if (jump(f.mm(u - 1, v)) || jump(f.mm(u + 1, v)) ||
           jump(f.mm(u, v - 1)) || jump(f.mm(u, v + 1))) continue;
       // Pixel -> camera space -> world space.
-      V3 c{(u + 0.5f - f.cx) * z / f.fx, (f.cy - v - 0.5f) * z / f.fy, -z};
-      float w[4];
-      mulPoint(pose, c, w);
-      addPoint({w[0], w[1], w[2]}, 1);
+      V3 p = transform(pose, {(u + 0.5f - f.cx) * z / f.fx, (f.cy - v - 0.5f) * z / f.fy, -z});
+      seen.valid++;
+      // Depth noise lies along the line of sight, so look there for a finished surface.
+      V3 ray = normalize(p - eye);
+      float slack = 0.05f + 0.02f * z;
+      if (known(p) || known(p + ray * slack) || known(p - ray * slack)) {
+        seen.known++;
+        continue;
+      }
+      addPoint(p, 1);
+      // Near views are far more precise, so they finish a surface much sooner. A quick
+      // look from across the room never blocks a better scan later.
+      float w = 2 / z;
+      cells_[gridKey(p, kCell)].quality += std::min(1.f, w * w);
     }
   }
+  return seen;
+}
+
+bool ReconMap::known(V3 p) const {
+  auto it = cells_.find(gridKey(p, kCell));
+  return it != cells_.end() && it->second.quality >= kDone;
+}
+bool ReconMap::near(V3 p) const {
+  for (int i = 0; i < 27; i++) {
+    V3 o{float(i % 3 - 1), float(i / 3 % 3 - 1), float(i / 9 - 1)};
+    auto it = cells_.find(gridKey(p + o * kCell, kCell));
+    if (it != cells_.end() && it->second.quality > 25) return true;
+  }
+  return false;
+}
+
+size_t ReconMap::removeVanished(const DepthFrame& f, const M4& pose, bool flush) {
+  M4 view = rigidInverse(pose);
+  constexpr int kBias = 1 << 20;
+  for (auto& it : cells_) {
+    uint64_t k = it.first;
+    V3 c = transform(view, {(float(int(k & 0x1FFFFF) - kBias) + 0.5f) * kCell,
+                            (float(int(k >> 21 & 0x1FFFFF) - kBias) + 0.5f) * kCell,
+                            (float(int(k >> 42 & 0x1FFFFF) - kBias) + 0.5f) * kCell});
+    float z = -c.z;
+    if (z < 0.4f || z > 4) continue;
+    int u = int(c.x / z * f.fx + f.cx), v = int(f.cy - c.y / z * f.fy);
+    if (u < 2 || v < 2 || u >= f.width - 2 || v >= f.height - 2) continue;
+    int through = 0, hit = 0;
+    for (int y = v - 1; y <= v + 1; y++)
+      for (int x = u - 1; x <= u + 1; x++) {
+        if (f.confidence(x, y) < kMinConfidence) continue;
+        float d = f.mm(x, y) * 0.001f;
+        through += d > z * 1.05f + 0.12f;
+        hit += std::fabs(d - z) < 0.07f + 0.03f * z;
+      }
+    if (hit) it.second.missing = 0;
+    else if (through >= 7 && ++it.second.missing >= 6) gone_.push_back(k);
+  }
+  if (gone_.empty() || !flush) return 0;
+  std::vector<uint64_t> gone;
+  gone.swap(gone_);
+  for (uint64_t k : gone) cells_.erase(k);
+  std::sort(gone.begin(), gone.end());
+  std::vector<uint8_t> drop(points_.size());
+  size_t n = 0;
+  for (size_t i = 0; i < points_.size(); i++) {
+    V3 p{points_[i].x, points_[i].y, points_[i].z};
+    drop[i] = std::binary_search(gone.begin(), gone.end(), gridKey(p, kCell));
+    n += drop[i];
+  }
+  if (n) compact(drop);
+  return n;
+}
+
+void ReconMap::absorb(const ReconMap& o, const M4& t) {
+  for (auto& q : o.points_) {
+    V3 p{q.x, q.y, q.z};
+    if (q.hits < kMinHits) continue;
+    bool done = o.known(p);
+    V3 w = transform(t, p);
+    if (known(w)) continue;  // this map already has that surface
+    addPoint(w, q.hits);
+    cells_[gridKey(w, kCell)].quality += 1;
+    if (done) fresh_.push_back(w);
+  }
+  for (V3 w : fresh_) cells_[gridKey(w, kCell)].quality = kDone;
+  fresh_.clear();
+}
+
+bool ReconMap::write(FILE* f) const {
+  std::vector<MapPoint> keep;
+  for (auto& p : points_) if (p.hits >= kMinHits) keep.push_back(p);
+  uint32_t n[2] = {uint32_t(keep.size()), uint32_t(cells_.size())};
+  fwrite(n, 4, 2, f);
+  fwrite(keep.data(), sizeof(MapPoint), keep.size(), f);
+  for (auto& c : cells_) {
+    fwrite(&c.first, 8, 1, f);
+    fwrite(&c.second.quality, 4, 1, f);
+  }
+  return !ferror(f);
+}
+bool ReconMap::read(FILE* f) {
+  clear();
+  uint32_t n[2];
+  if (fread(n, 4, 2, f) != 2 || n[0] > kMaxPoints || n[1] > kMaxPoints) return false;
+  std::vector<MapPoint> in(n[0]);
+  if (fread(in.data(), sizeof(MapPoint), n[0], f) != n[0]) return false;
+  for (auto& p : in) addPoint({p.x, p.y, p.z}, p.hits);
+  for (uint32_t i = 0; i < n[1]; i++) {
+    uint64_t k;
+    float q;
+    if (fread(&k, 8, 1, f) != 1 || fread(&q, 4, 1, f) != 1) return false;
+    cells_[k].quality = q;
+  }
+  pruneAt_ = std::min(kMaxPoints - 20000, points_.size() + 250000);
+  return true;
 }
 
 void ReconMap::prune() {
   // Real surfaces are seen again and again; noise is not. Drop the rarely seen points.
-  size_t n = 0;
+  std::vector<uint8_t> drop(points_.size());
+  for (size_t i = 0; i < points_.size(); i++) drop[i] = points_[i].hits < kMinHits;
+  compact(drop);
+  pruneAt_ = std::min(kMaxPoints - 20000, points_.size() + 250000);
+}
+
+void ReconMap::compact(const std::vector<uint8_t>& drop) {
+  size_t n = 0, first = points_.size();
   for (size_t i = 0; i < points_.size(); i++) {
-    if (points_[i].hits < kMinHits) continue;
+    if (drop[i]) { first = std::min(first, i); continue; }
     points_[n] = points_[i];
     keys_[n++] = keys_[i];
   }
@@ -119,8 +244,8 @@ void ReconMap::prune() {
     while (table_[h]) h = (h + 1) & (kTable - 1);
     table_[h] = uint32_t(i + 1);
   }
-  markAllDirty();
-  pruneAt_ = std::min(kMaxPoints - 20000, n + 250000);
+  dirty_.resize(points_.size() / kBlock + 1, 1);
+  std::fill(dirty_.begin() + std::min(dirty_.size(), first / kBlock), dirty_.end(), uint8_t(1));
 }
 
 bool ReconMap::pick(V3 o, V3 d, V3* out) const {
@@ -142,7 +267,7 @@ bool ReconMap::pick(V3 o, V3 d, V3* out) const {
   for (int i = 1; i <= kBins; i++) most = std::max(most, weight[i]);
   if (most <= 0) return false;
   int i = 1;
-  while (weight[i] < most * 0.3f) i++;
+  while (weight[i] < most * 0.15f) i++;
   while (weight[i + 1] > weight[i]) i++;  // climb to the middle of that surface
   float mid = (i - 0.5f) * kBin, band = 0.06f + 0.015f * mid, sum = 0, w = 0;
   for (auto& h : hit)

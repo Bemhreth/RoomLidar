@@ -9,13 +9,14 @@ final class Native {
 
     static final int READY = 0, INSTALLING = 1, FAILED = 2;
 
-    static native int resume(Context context, Activity activity);
+    static native int resume(Context context, Activity activity, String folder);
     static native void pause();
     static native void surfaceCreated();
     static native void surfaceChanged(int rotation, int width, int height);
     static native void drawFrame();
     static native void command(int id);
-    static native void setSound(boolean on);
+    static native void nameRoom(String name);
+    static native void micAllowed(boolean ok);
     static native void tap(float x, float y);
     static native void drag(float dx, float dy);
     static native void zoom(float factor);

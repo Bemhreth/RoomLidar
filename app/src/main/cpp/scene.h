@@ -3,18 +3,18 @@
 #include <GLES3/gl3.h>
 #include <string>
 #include <vector>
-#include "recon.h"
+#include "mapper.h"
 
 class Scene {
  public:
-  ReconMap map;
-  RoomBox room;
+  World* world = nullptr;     // the map being shown
+  int here = 0;               // current room id
+  RoomBox all;                // box around the whole map
   bool orbit = false;         // false: through the camera, true: free 3D viewer
   bool showCamera = true;     // camera picture behind the points
   bool colourByHeight = false;
   float centre = 0;           // live distance at the crosshair, metres
 
-  float scale = 1;            // correction from sound ranging, applied to shown lengths
 
   bool initGl();              // call whenever a new GL context appears
   GLuint cameraTexture() const { return camTex_; }
@@ -27,13 +27,16 @@ class Scene {
   void drag(float dx, float dy);              // rotate the 3D viewer
   void zoom(float factor);
   void undoMeasure();
-  void reset();
+  void clearMeasure() { measure_.clear(); }
+  void move(const M4& t);     // the map was moved: move the measurements along
   std::string lastMeasure() const;
 
  private:
   struct Vertex2 { float x, y, r, g, b, a; };
   void orbitCamera(M4* view, M4* proj) const;
   void drawPoints();
+  void drawBox(const Box& b, float w, const float c[4]);
+  const Room* current() const;
   void quad(const float p[8], const float c[4]);
   void line2(float x0, float y0, float x1, float y1, float w, const float c[4]);
   void line3(V3 a, V3 b, float w, const float c[4]);

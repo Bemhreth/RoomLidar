@@ -2,6 +2,7 @@ package com.roomlidar.app;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
@@ -11,12 +12,14 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
+import android.text.InputFilter;
 import android.view.GestureDetector;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
 import android.view.WindowManager;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -26,14 +29,15 @@ import javax.microedition.khronos.opengles.GL10;
 
 /** Thin shell: permissions, buttons and touch. Everything else happens in C++. */
 public class MainActivity extends Activity implements GLSurfaceView.Renderer {
-    private static final int ASK_CAMERA = 1, ASK_MIC = 2, PICK_FILE = 3;
-    private static final int SCAN = 0, VIEW = 1, CAMERA = 2, COLOUR = 3, LIGHT = 4, UNDO = 5, CLEAR = 6;
+    private static final int ASK_START = 1, ASK_MIC = 2, PICK_FILE = 3;
+    private static final int SCAN = 0, VIEW = 1, CAMERA = 2, COLOUR = 3, LIGHT = 4, UNDO = 5, FORGET_HERE = 6,
+            FORGET_ALL = 7, AUTO = 8, SOUND = 9;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private GLSurfaceView gl;
     private TextView status;
-    private Button scan, view, sound;
-    private boolean scanning = true, orbit, soundOn, running, askedCamera;
+    private Button scan, view, auto;
+    private boolean scanning = true, orbit, autoOn = true, running, askedCamera;
 
     private final Runnable poll = new Runnable() {
         @Override public void run() {
@@ -74,13 +78,15 @@ public class MainActivity extends Activity implements GLSurfaceView.Renderer {
             view.setText(orbit ? "Live" : "3D view");
             send(VIEW);
         });
-        sound = button(a, "Sound", this::toggleSound);
-        button(b, "Light", () -> send(LIGHT));
+        auto = button(a, "Auto: on", () -> { send(AUTO); setAuto(!autoOn); });
+        button(a, "Save", this::pickFile);
+        button(b, "Light", () -> { send(LIGHT); setAuto(false); });
+        button(b, "Sound", this::toggleSound);
         button(b, "Colour", () -> send(COLOUR));
         button(b, "Picture", () -> send(CAMERA));
         button(c, "Undo", () -> send(UNDO));
-        button(c, "Clear", () -> send(CLEAR));
-        button(c, "Save", this::pickFile);
+        button(c, "Name room", this::nameRoom);
+        button(c, "Forget", this::forget);
         root.addView(bar, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
         // Keep the text and buttons clear of the system bars.
         root.setOnApplyWindowInsetsListener((v, in) -> {
@@ -104,6 +110,8 @@ public class MainActivity extends Activity implements GLSurfaceView.Renderer {
         Button b = new Button(this);
         b.setText(text);
         b.setAllCaps(false);
+        b.setTextSize(13);
+        b.setPadding(0, 0, 0, 0);
         b.setAlpha(0.85f);
         b.setOnClickListener(v -> action.run());
         row.addView(b, new LinearLayout.LayoutParams(0, dp(48), 1));
@@ -139,16 +147,38 @@ public class MainActivity extends Activity implements GLSurfaceView.Renderer {
         });
     }
 
+    private void setAuto(boolean on) {
+        autoOn = on;
+        auto.setText(on ? "Auto: on" : "Auto: off");
+    }
+    private boolean allowed(String permission) {
+        return checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED;
+    }
     private void toggleSound() {
-        if (!soundOn && checkSelfPermission(Manifest.permission.RECORD_AUDIO)
-                != PackageManager.PERMISSION_GRANTED) {
+        if (!allowed(Manifest.permission.RECORD_AUDIO)) {
             requestPermissions(new String[] {Manifest.permission.RECORD_AUDIO}, ASK_MIC);
             return;
         }
-        soundOn = !soundOn;
-        sound.setText(soundOn ? "Sound off" : "Sound");
-        final boolean on = soundOn;
-        gl.queueEvent(() -> Native.setSound(on));
+        send(SOUND);
+        setAuto(false);
+    }
+    private void nameRoom() {
+        final EditText box = new EditText(this);
+        box.setSingleLine(true);
+        box.setFilters(new InputFilter[] {new InputFilter.LengthFilter(30)});
+        new AlertDialog.Builder(this).setTitle("Name the room you are in").setView(box)
+                .setPositiveButton("OK", (d, w) -> {
+                    final String name = box.getText().toString().trim();
+                    gl.queueEvent(() -> Native.nameRoom(name));
+                })
+                .setNegativeButton("Cancel", null).show();
+    }
+    private void forget() {
+        new AlertDialog.Builder(this).setTitle("Forget scans?")
+                .setMessage("This deletes them from the phone and cannot be undone.")
+                .setPositiveButton("This place", (d, w) -> send(FORGET_HERE))
+                .setNeutralButton("All places", (d, w) -> send(FORGET_ALL))
+                .setNegativeButton("Cancel", null).show();
     }
 
     private void pickFile() {
@@ -173,16 +203,18 @@ public class MainActivity extends Activity implements GLSurfaceView.Renderer {
 
     @Override protected void onResume() {
         super.onResume();
-        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+        if (!allowed(Manifest.permission.CAMERA)) {
             if (!askedCamera) {
                 askedCamera = true;
-                requestPermissions(new String[] {Manifest.permission.CAMERA}, ASK_CAMERA);
+                requestPermissions(new String[] {Manifest.permission.CAMERA,
+                        Manifest.permission.RECORD_AUDIO}, ASK_START);
             } else {
                 status.setText("Camera access is needed. Allow it in Settings > Apps > Room Lidar.");
             }
             return;
         }
-        int r = Native.resume(getApplicationContext(), this);
+        Native.micAllowed(allowed(Manifest.permission.RECORD_AUDIO));
+        int r = Native.resume(getApplicationContext(), this, getFilesDir().getAbsolutePath());
         if (r == Native.READY) {
             running = true;
             gl.onResume();
@@ -198,7 +230,7 @@ public class MainActivity extends Activity implements GLSurfaceView.Renderer {
     }
     @Override public void onRequestPermissionsResult(int request, String[] names, int[] results) {
         boolean ok = results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED;
-        if (request == ASK_MIC && ok) toggleSound();  // camera: onResume runs again by itself
+        if (request == ASK_MIC && ok) toggleSound();  // after the others, onResume runs by itself
     }
 
     @Override public void onSurfaceCreated(GL10 unused, EGLConfig config) { Native.surfaceCreated(); }

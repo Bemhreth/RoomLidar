@@ -7,7 +7,7 @@ add_library(arcore SHARED IMPORTED)
 set_target_properties(arcore PROPERTIES IMPORTED_LOCATION
     ${ARCORE_LIBPATH}/${ANDROID_ABI}/libarcore_sdk_c.so)
 
-add_library(roomlidar SHARED app.cpp jni.cpp recon.cpp scene.cpp sonar.cpp sonar_io.cpp)
+add_library(roomlidar SHARED app.cpp jni.cpp recon.cpp places.cpp mapper.cpp autopilot.cpp scene.cpp sonar.cpp sonar_io.cpp)
 target_include_directories(roomlidar PRIVATE third_party/arcore)
 # Optimise debug builds too: the depth and sound loops are heavy.
 target_compile_options(roomlidar PRIVATE -O3 -Wall)

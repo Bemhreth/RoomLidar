@@ -60,6 +60,8 @@ int main() {
   eglMakeCurrent(dpy, surf, surf, eglCreateContext(dpy, cfg, EGL_NO_CONTEXT, xa));
 
   Scene s;
+  World world;
+  s.world = &world;
   if (!s.initGl()) { puts("shader failure"); return 2; }
   s.resize(SW, SH);
 
@@ -98,20 +100,20 @@ int main() {
     f.conf = conf.data(); f.confRowStride = DW;
     f.width = DW; f.height = DH; f.fx = f.fy = F; f.cx = DW / 2; f.cy = DH / 2;
     auto t0 = std::chrono::steady_clock::now();
-    s.map.integrate(f, pose);
+    world.map.integrate(f, pose);
     integrateMs += std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count();
     s.centre = centreDistance(f);
   }
   auto t0 = std::chrono::steady_clock::now();
-  s.room = s.map.estimateRoom();
+  s.all = world.map.estimateRoom();
   float roomMs = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count();
-  printf("points %zu, integrate %.2f ms/frame, room fit %.1f ms\n", s.map.points().size(),
+  printf("points %zu, integrate %.2f ms/frame, room fit %.1f ms\n", world.map.points().size(),
          integrateMs / FRAMES, roomMs);
 
   check("crosshair distance", s.centre, trueCentre, 0.05f);
-  check("room long side", std::max(s.room.length, s.room.width), L, 0.12f);
-  check("room short side", std::min(s.room.length, s.room.width), W, 0.12f);
-  check("room height", s.room.height, H, 0.12f);
+  check("room long side", std::max(s.all.length, s.all.width), L, 0.12f);
+  check("room short side", std::min(s.all.length, s.all.width), W, 0.12f);
+  check("room height", s.all.height, H, 0.12f);
 
   // Wall detector used by sound ranging: square-on wall, then a 30 degree angle.
   for (int tilted = 0; tilted < 2; tilted++) {
@@ -153,7 +155,7 @@ int main() {
       V3 d = normalize(V3{cam.m[0] * c.x + cam.m[4] * c.y + cam.m[8] * c.z,
                           cam.m[1] * c.x + cam.m[5] * c.y + cam.m[9] * c.z,
                           cam.m[2] * c.x + cam.m[6] * c.y + cam.m[10] * c.z});
-      if (!s.map.pick(eye, d, &hit)) continue;  // part of the room never scanned
+      if (!world.map.pick(eye, d, &hit)) continue;  // part of the room never scanned
       float err = fabsf(length(hit - eye) - trace(eye, d));
       worst = std::max(worst, err);
       total += err;
@@ -163,15 +165,22 @@ int main() {
   check("average tap error", total / std::max(taps, 1), 0, 0.03f);
   s.draw(view, proj, nullptr);
   save("scan.ppm", SW, SH);
+  Room r;
+  if (!findRoom(world.map, eye, &r)) { puts("room not found FAIL"); fails++; }
+  r.id = s.here = 1;
+  world.rooms.push_back(r);
+  for (auto& b : findItems(world.map, r)) { Item i; i.id = 1; i.room = 1; i.box = b; world.items.push_back(i); }
+  check("objects found", world.items.size(), 1, 0);
   s.orbit = true;
   s.colourByHeight = true;
   s.draw(view, proj, nullptr);
   save("room3d.ppm", SW, SH);
 
   FILE* f = fopen("room.ply", "wb");
-  if (!f || !s.map.writePly(f)) { puts("ply FAIL"); fails++; }
+  if (!f || !world.map.writePly(f)) { puts("ply FAIL"); fails++; }
   if (f) fclose(f);
-  s.reset();
+  world.map.clear();
+  s.clearMeasure();
   s.draw(view, proj, nullptr);
   GLenum e = glGetError();
   if (e) { printf("GL error %x\n", e); fails++; }
