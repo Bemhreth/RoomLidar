@@ -86,12 +86,17 @@ class ReconMap {
     return n;
   }
   bool known(V3 p) const;                      // scanned well at this spot
+  bool measured(V3 p, V3 normal) const;        // a real surface at this spot of a wall
   bool near(V3 p) const;                       // any surface in or next to this cell
   bool write(FILE* f) const;
   bool read(FILE* f);
   void addPoint(V3 p, float weight);
 
   const std::vector<MapPoint>& points() const { return points_; }
+  // Mirrors and windows: nothing seen through them is added to the map.
+  struct Pane { V3 o, u, n; float length, height; };
+  std::vector<Pane> panes;
+
   std::vector<uint8_t>& dirtyBlocks() { return dirty_; }
   void markAllDirty() { dirty_.assign(points_.size() / kBlock + 1, 1); }
   bool full() const { return points_.size() >= kMaxPoints; }

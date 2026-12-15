@@ -16,7 +16,8 @@ class SonarDsp {
   SonarDsp();
   const std::vector<float>& chirp() const { return play_; }
   // x holds kPeriod + kTail samples. Returns the echo distance in metres, or 0.
-  float analyse(const float* x) const;
+  // loudness compares echoes: a big hard surface gives a similar value at any distance.
+  float analyse(const float* x, float* loudness = nullptr) const;
 
  private:
   std::vector<float> play_, cos_, sin_;

@@ -16,12 +16,13 @@ void Autopilot::update(const In& i) {
     lightChanged_ = i.now;
   }
   // Sound: only while held still and square to a wall, and only until distances are checked.
-  bool wall = i.wall > 0.45f && i.wall < 3.2f;
+  // It also listens briefly in front of a possible window or mirror.
+  bool wall = i.probe || (!i.soundDone && i.wall > 0.45f && i.wall < 3.2f && i.wallSteady > 0.7);
   if (wall) wallLost_ = -1; else if (wallLost_ < 0) wallLost_ = i.now;
-  if (i.soundDone || !i.micAllowed) {
+  if (!i.micAllowed || (i.soundDone && !i.probe)) {
     out.sound = false;
   } else if (!out.sound) {
-    if (wall && i.wallSteady > 0.7 && i.now > soundRest_) { out.sound = true; soundSince_ = i.now; }
+    if (wall && i.now > soundRest_) { out.sound = true; soundSince_ = i.now; }
   } else if ((wallLost_ >= 0 && i.now - wallLost_ > 1.5) || i.now - soundSince_ > 12) {
     out.sound = false;
     soundRest_ = i.now + (i.now - soundSince_ > 12 ? 20 : 2);  // do not nag

@@ -14,7 +14,8 @@ SonarDsp::SonarDsp() {
   }
 }
 
-float SonarDsp::analyse(const float* x) const {
+float SonarDsp::analyse(const float* x, float* loudness) const {
+  if (loudness) *loudness = 0;
   const int n = int(play_.size()), len = kPeriod + kTail - n;
   std::vector<float> env(len);  // matched-filter envelope
   for (int i = 0; i < len; i++) {
@@ -37,6 +38,7 @@ float SonarDsp::analyse(const float* x) const {
     float s = env[i] * float(i - direct);  // echoes fade with distance: compensate
     if (s > score) { score = s; best = i; }
   }
+  if (best && loudness) *loudness = score / env[direct] / kRate * kSpeed / 2;
   return best ? float(best - direct) / kRate * kSpeed / 2 : 0;
 }
 

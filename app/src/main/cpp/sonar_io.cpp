@@ -60,7 +60,7 @@ void SonarIo::stop() {
     }
 }
 
-bool SonarIo::poll(float* metres) {
+bool SonarIo::poll(float* metres, float* loudness) {
   constexpr uint32_t need = SonarDsp::kPeriod + SonarDsp::kTail;
   uint32_t w = written_.load(std::memory_order_acquire);
   if (w - read_ < need) return false;
@@ -68,6 +68,6 @@ bool SonarIo::poll(float* metres) {
   std::vector<float> x(need);
   for (uint32_t i = 0; i < need; i++) x[i] = ring_[(read_ + i) & (kRing - 1)];
   read_ += SonarDsp::kPeriod;
-  *metres = dsp_.analyse(x.data());
+  *metres = dsp_.analyse(x.data(), loudness);
   return true;
 }

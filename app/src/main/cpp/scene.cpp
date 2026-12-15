@@ -26,6 +26,7 @@ layout(location=0) in vec4 aPoint;  // xyz + number of sightings
 uniform mat4 uViewProj;
 uniform vec3 uEye;
 uniform vec4 uRange;   // min height, max height, hide above, colour mode
+uniform vec4 uPlain;   // one colour for all points if w > 0
 uniform vec2 uSize;    // voxel size in pixels at 1 m, minimum sightings
 out vec3 vCol;
 vec3 rainbow(float t) {  // red (0) -> yellow -> green -> blue (1)
@@ -45,7 +46,7 @@ void main() {
   float t = uRange.w > 0.5
       ? 1.0 - (aPoint.y - uRange.x) / max(uRange.y - uRange.x, 0.05)
       : d / 5.0;
-  vCol = rainbow(t);
+  vCol = uPlain.w > 0.0 ? uPlain.rgb : rainbow(t);
 })";
 const char* kPtsFs = R"(#version 300 es
 precision mediump float;
@@ -105,6 +106,7 @@ GLuint program(const char* vs, const char* fs) {
 const float kWhite[4] = {1, 1, 1, 1}, kCyan[4] = {0.3f, 0.95f, 1, 1};
 const float kYellow[4] = {1, 0.85f, 0.2f, 1}, kDark[4] = {0, 0, 0, 0.65f};
 const float kOrange[4] = {1, 0.6f, 0.25f, 1}, kGrey[4] = {0.6f, 0.6f, 0.65f, 1};
+const float kPink[4] = {1, 0.45f, 0.85f, 1}, kGreen[4] = {0.4f, 1, 0.5f, 1};
 
 // Seven-segment digits: bits are top, upper-left, upper-right, middle, lower-left,
 // lower-right, bottom.
@@ -134,6 +136,14 @@ bool Scene::initGl() {
   glEnableVertexAttribArray(0);
   glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, sizeof(MapPoint), nullptr);
   world->map.markAllDirty();
+
+  glGenVertexArrays(1, &estVao_);
+  glGenBuffers(1, &estVbo_);
+  glBindVertexArray(estVao_);
+  glBindBuffer(GL_ARRAY_BUFFER, estVbo_);
+  glEnableVertexAttribArray(0);
+  glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, sizeof(MapPoint), nullptr);
+  estShown_ = -1;
 
   glGenVertexArrays(1, &dynVao_);
   glGenBuffers(1, &dynVbo_);
@@ -180,13 +190,18 @@ void Scene::draw(const M4& view, const M4& proj, const float* uv) {
   }
   drawPoints();
 
-  char t[32];
+  char t[64];
   const float scale = world->scale;  // correction from sound ranging
   if (orbit) {
     for (auto& i : world->items) {
       drawBox(i.box, 2, kOrange);
       if (i.room != here) continue;
-      snprintf(t, sizeof t, "%.1fx%.1fx%.1fm", i.box.length() * scale, i.box.width() * scale,
+      std::string name;
+      if (i.label) {
+        for (const char* c = labelName(i.label); *c; c++) name += char(toupper(*c));
+        name += ' ';
+      }
+      snprintf(t, sizeof t, "%s%.1fx%.1fx%.1fm", name.c_str(), i.box.length() * scale, i.box.width() * scale,
                i.box.height() * scale);
       V3 top = i.box.centre();
       top.y = i.box.y1;
@@ -207,9 +222,33 @@ void Scene::draw(const M4& view, const M4& proj, const float* uv) {
       }
     }
   } else {
-    for (auto& i : world->items)
-      if (i.room == here) drawBox(i.box, 2, kOrange);
+    for (auto& i : world->items) {
+      if (i.room != here) continue;
+      drawBox(i.box, 2, kOrange);
+      if (!i.label) continue;
+      std::string name;
+      for (const char* c = labelName(i.label); *c; c++) name += char(toupper(*c));
+      V3 top = i.box.centre();
+      top.y = i.box.y1;
+      label3(top, name.c_str(), kOrange);
+    }
   }
+  for (auto& o : world->surf.openings) {
+    if (!orbit && o.room != here) continue;
+    const float* c = o.kind == kMirror ? kPink : o.kind == kWindow ? kCyan : o.kind == kDoor ? kGreen : kGrey;
+    static const int e[4][2] = {{0, 1}, {1, 3}, {3, 2}, {2, 0}};
+    for (auto& q : e) line3(o.corner(q[0]), o.corner(q[1]), 4, c);
+    std::string name;
+    for (const char* p = kindName(o.kind); *p; p++) name += char(toupper(*p));
+    if (o.kind == kUnknown) name += '?';
+    label3((o.corner(0) + o.corner(3)) * 0.5f, name.c_str(), c);
+  }
+  if (marks)
+    for (size_t i = 0; i < marks->size(); i++) {
+      float x, y;
+      if (project((*marks)[i], &x, &y)) { line2(x - 14, y, x + 14, y, 5, kPink); line2(x, y - 14, x, y + 14, 5, kPink); }
+      if (i) line3((*marks)[i - 1], (*marks)[i], 4, kPink);
+    }
   float r = std::max(8.f, std::min(w_, h_) * 0.014f);
   for (size_t i = 0; i < measure_.size(); i++) {
     float x, y;
@@ -276,7 +315,23 @@ void Scene::drawPoints() {
               colourByHeight ? 1.f : 0.f);
   glUniform2f(glGetUniformLocation(progPts_, "uSize"),
               ReconMap::kVoxel * 1.3f * proj_.m[5] * h_ * 0.5f, ReconMap::kMinHits);
+  glUniform4f(glGetUniformLocation(progPts_, "uPlain"), 0, 0, 0, 0);
   glDrawArrays(GL_POINTS, 0, GLsizei(pts.size()));
+
+  // Filled-in surfaces are grey-violet, so they are never mistaken for measured points.
+  if (estimated && estShown_ != estimatedVersion) {
+    std::vector<MapPoint> e;
+    for (V3 p : *estimated) e.push_back({p.x, p.y, p.z, 99});
+    glBindBuffer(GL_ARRAY_BUFFER, estVbo_);
+    glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(e.size() * sizeof(MapPoint)), e.data(), GL_DYNAMIC_DRAW);
+    estCount_ = e.size();
+    estShown_ = estimatedVersion;
+  }
+  if (estCount_) {
+    glBindVertexArray(estVao_);
+    glUniform4f(glGetUniformLocation(progPts_, "uPlain"), 0.55f, 0.5f, 0.75f, 1);
+    glDrawArrays(GL_POINTS, 0, GLsizei(estCount_));
+  }
 }
 
 bool Scene::project(V3 p, float* x, float* y) const {
@@ -318,7 +373,7 @@ void Scene::label3(V3 p, const char* t, const float c[4]) {
 }
 void Scene::label(float cx, float cy, const char* t, float h, const float c[4]) {
   float w = h * 0.5f, gap = h * 0.28f, total = -gap;
-  for (const char* s = t; *s; s++) total += (*s == '.' ? 0 : *s == 'm' ? w * 1.3f : w) + gap;
+  for (const char* s = t; *s; s++) total += (*s == '.' ? 0 : *s == ' ' ? w * 0.6f : *s == 'm' ? w * 1.3f : w) + gap;
   float x = cx - total / 2, y = cy - h / 2, pad = h * 0.35f, lw = std::max(2.f, h * 0.12f);
   float bg[8] = {x - pad, y - pad, x - pad, y + h + pad,
                  x + total + pad, y - pad, x + total + pad, y + h + pad};
@@ -337,13 +392,26 @@ void Scene::label(float cx, float cy, const char* t, float h, const float c[4]) 
       line2(x + o, y + h - s, x + o + s, y + h, lw, c);
       line2(x + o + s, y + h - s, x + o, y + h, lw, c);
       x += w + gap;
-    } else if (*t == 'R') {
-      line2(x, y, x, y + h, lw, c);
-      line2(x, y, x + w, y, lw, c);
-      line2(x + w, y, x + w, y + h / 2, lw, c);
-      line2(x, y + h / 2, x + w, y + h / 2, lw, c);
-      line2(x + w * 0.3f, y + h / 2, x + w, y + h, lw, c);
+    } else if ((*t >= 'A' && *t <= 'Z') || *t == '?') {
+      // Strokes on a 3 x 5 grid, as pairs of column and row; '|' lifts the pen.
+      static const char* kLetter[27] = {
+          "0401102124|0222", "040010211202|12231404", "201001031424", "04001021231404", "20000424|0212",
+          "200004|0212", "2010010314242212", "0004|2024|0222", "1014", "20231403", "0004|200224", "000424",
+          "0400122024", "04002420", "10010314232110", "040010211202", "10010314232110|1324",
+          "040010211202|1224", "20100112231404", "0020|1014", "0003142320", "001420", "0004122420",
+          "0024|2004", "001220|1214", "00200424", "01102112|1314"};
+      const char* k = kLetter[*t == '?' ? 26 : *t - 'A'];
+      float px = 0, py = 0;
+      for (bool down = false; *k; k++) {
+        if (*k == '|') { down = false; continue; }
+        float nx = x + (*k - '0') * w / 2, ny = y + (k[1] - '0') * h / 4;
+        if (down) line2(px, py, nx, ny, lw, c);
+        px = nx; py = ny; down = true;
+        k++;
+      }
       x += w + gap;
+    } else if (*t == ' ') {
+      x += w * 0.6f + gap;
     } else if (*t == 'm') {
       float mw = w * 1.3f, top = y + h * 0.45f;
       line2(x, top, x + mw, top, lw, c);
@@ -370,17 +438,18 @@ void Scene::flush2d() {
   tri_.clear();
 }
 
-void Scene::tap(float px, float py) {
-  if (proj_.m[0] == 0) return;  // nothing drawn yet
-  // Screen pixel -> ray. The m[8], m[9] terms handle an off-centre projection.
+bool Scene::ray(float px, float py, V3* origin, V3* dir) const {
+  if (proj_.m[0] == 0) return false;  // nothing drawn yet
+  // The m[8], m[9] terms handle an off-centre projection.
   float nx = px / w_ * 2 - 1, ny = 1 - py / h_ * 2;
   V3 c{(nx + proj_.m[8]) / proj_.m[0], (ny + proj_.m[9]) / proj_.m[5], -1};
-  M4 pose = rigidInverse(view_);
-  V3 d{pose.m[0] * c.x + pose.m[4] * c.y + pose.m[8] * c.z,
-       pose.m[1] * c.x + pose.m[5] * c.y + pose.m[9] * c.z,
-       pose.m[2] * c.x + pose.m[6] * c.y + pose.m[10] * c.z};
-  V3 hit;
-  if (world->map.pick(eye_, normalize(d), &hit)) measure_.push_back(hit);
+  *origin = eye_;
+  *dir = normalize(transform(rigidInverse(view_), c) - eye_);
+  return true;
+}
+void Scene::tap(float px, float py) {
+  V3 o, d, hit;
+  if (ray(px, py, &o, &d) && world->map.pick(o, d, &hit)) measure_.push_back(hit);
 }
 void Scene::drag(float dx, float dy) {
   yaw_ -= dx * 0.006f;

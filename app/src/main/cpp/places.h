@@ -39,7 +39,15 @@ struct Box {                  // upright box turned by yaw about the vertical ax
   float volume() const { return length() * width() * height(); }
 };
 struct Room { int id = 0; std::string name; Box box; bool ceiling = false; };
-struct Item { int id = 0, room = 0; Box box; };
+struct Item {
+  int id = 0, room = 0;
+  Box box;
+  int label = 0;              // see objects.h; 0 = not sure
+  float sure = 0;
+  float votes[16] = {};       // what the camera model called it, added up
+  int seen = 0;               // how often the camera model could judge it
+  float shape[16] = {};       // how well the 3D shape fits each label
+};
 
 // The walls around the given position, or false if they are not scanned yet.
 bool findRoom(const ReconMap& map, V3 at, Room* out);

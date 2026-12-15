@@ -22,6 +22,12 @@ final class Native {
     static native void zoom(float factor);
     static native boolean save(int fd);
     static native String status();
+    /** 0 = nothing to ask, -1 = kind of the area just marked, otherwise an opening's id. */
+    static native int question();
+    static native void answer(int id, int kind);
+    static native void place(double latitude, double longitude);
+    static native void compass(float x, float y, float z, float w, float declination);
+    static native boolean loadModel(byte[] data);
 
     private Native() {}
 }

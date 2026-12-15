@@ -1,6 +1,6 @@
 apply plugin: 'com.android.application'
 
-// ARCore's C library sits inside its .aar; unpack it before the C++ build (same method
+// The C libraries of ARCore and TensorFlow Lite sit inside .aar files; unpack them before the C++ build (same method
 // as Google's hello_ar_c sample).
 def arcoreLibs = "${buildDir}/arcore-native"
 configurations { natives }
@@ -13,7 +13,7 @@ android {
         minSdkVersion 28
         targetSdkVersion 37
         versionCode((System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInteger())
-        versionName "2.0"
+        versionName "3.0"
         externalNativeBuild {
             cmake { arguments "-DANDROID_STL=c++_static", "-DARCORE_LIBPATH=${arcoreLibs}/jni" }
         }
@@ -41,6 +41,9 @@ android {
 dependencies {
     implementation 'com.google.ar:core:1.58.0'
     natives 'com.google.ar:core:1.58.0'
+    // Runs the object recognition model; only its C library is used.
+    implementation 'org.tensorflow:tensorflow-lite:2.17.0'
+    natives 'org.tensorflow:tensorflow-lite:2.17.0'
 }
 
 task extractNativeLibraries() {

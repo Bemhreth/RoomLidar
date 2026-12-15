@@ -21,8 +21,22 @@ JNI(void, surfaceCreated)(JNIEnv*, jclass) { app().surfaceCreated(); }
 JNI(void, surfaceChanged)(JNIEnv*, jclass, jint r, jint w, jint h) { app().surfaceChanged(r, w, h); }
 JNI(void, drawFrame)(JNIEnv*, jclass) { app().drawFrame(); }
 JNI(void, command)(JNIEnv*, jclass, jint id) { app().command(id); }
-JNI(void, tap)(JNIEnv*, jclass, jfloat x, jfloat y) { app().scene.tap(x, y); }
+JNI(void, tap)(JNIEnv*, jclass, jfloat x, jfloat y) { app().tap(x, y); }
 JNI(void, drag)(JNIEnv*, jclass, jfloat dx, jfloat dy) { app().scene.drag(dx, dy); }
 JNI(void, zoom)(JNIEnv*, jclass, jfloat f) { app().scene.zoom(f); }
 JNI(jboolean, save)(JNIEnv*, jclass, jint fd) { return app().save(fd); }
 JNI(jstring, status)(JNIEnv* e, jclass) { return e->NewStringUTF(app().status().c_str()); }
+JNI(jint, question)(JNIEnv*, jclass) { return app().question(); }
+JNI(void, answer)(JNIEnv*, jclass, jint id, jint kind) { app().answer(id, kind); }
+JNI(void, place)(JNIEnv*, jclass, jdouble lat, jdouble lon) { app().setPlace(lat, lon); }
+JNI(void, compass)(JNIEnv*, jclass, jfloat x, jfloat y, jfloat z, jfloat w, jfloat declination) {
+  float q[4] = {x, y, z, w};
+  app().compass(q, declination);
+}
+JNI(jboolean, loadModel)(JNIEnv* e, jclass, jbyteArray data) {
+  jsize n = e->GetArrayLength(data);
+  jbyte* p = e->GetByteArrayElements(data, nullptr);
+  bool ok = p && app().loadModel(p, size_t(n));
+  if (p) e->ReleaseByteArrayElements(data, p, JNI_ABORT);
+  return ok;
+}

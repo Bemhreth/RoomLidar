@@ -4,7 +4,9 @@
 #include <mutex>
 #include <string>
 #include "arcore_c_api.h"
+#include <atomic>
 #include "autopilot.h"
+#include "detector.h"
 #include "mapper.h"
 #include "scene.h"
 #include "sonar_io.h"
@@ -26,13 +28,23 @@ class App {
   void setMicAllowed(bool ok) { mic_ = ok; }
   Mapper mapper;
   Scene scene;
+  void tap(float x, float y);
+  void answer(int id, int kind) { mapper.answer(id, kind); question_ = 0; }
+  bool loadModel(const void* data, size_t size) { return detector_.load(data, size); }
+  void setPlace(double lat, double lon) { lat_ = lat; lon_ = lon; placeKnown_ = true; }
+  // Android's rotation vector and the local magnetic declination in radians.
+  void compass(const float q[4], float declination);
   // --- any thread ---
+  int question() const { return question_; }
   std::string status();
 
  private:
   bool configure();
   void readDepth(const ArCamera* camera, double now);
-  void readPicture(const ArCamera* camera, GrayImage* g);
+  void readPicture(const ArCamera* camera, GrayImage* g, const M4* pose = nullptr);
+  void readPlanes();
+  void blink(const ArCamera* camera, const M4& pose, double now);
+  void updateSun();
   void setLight(bool on);
   std::string describe() const;
   void readSparsePoints();
@@ -54,7 +66,24 @@ class App {
   Autopilot autopilot_;
   Autopilot::In senses_;
   std::vector<uint8_t> picture_;
-  double nextPicture_ = 0;
+  double nextPicture_ = 0, nextPlanes_ = 0, nextSun_ = 0, nextDetect_ = 0;
+  std::atomic<int> question_{0};
+
+  // Two pictures with the lamp in different states, to find reflections of our own light.
+  struct Blink {
+    bool active = false, lampFirst = false;
+    double due = 0, next = 0;
+    std::vector<uint8_t> px;
+    GrayImage g;
+    M4 pose{};
+  } blink_;
+
+  Detector detector_;
+  bool placeKnown_ = false;
+  double lat_ = 0, lon_ = 0;
+  V3 east_{}, north_{};        // in session coordinates, averaged
+  float sunHeight_ = -1;
+  float wallLoudness_ = 0;     // how loud a solid wall answers on this phone
 
   SonarIo sonar_;
   ScaleFit fit_;

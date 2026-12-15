@@ -107,6 +107,15 @@ ReconMap::Seen ReconMap::integrate(const DepthFrame& f, const M4& pose) {
           jump(f.mm(u, v - 1)) || jump(f.mm(u, v + 1))) continue;
       // Pixel -> camera space -> world space.
       V3 p = transform(pose, {(u + 0.5f - f.cx) * z / f.fx, (f.cy - v - 0.5f) * z / f.fy, -z});
+      bool behindPane = false;
+      for (auto& q : panes) {
+        float da = dot(eye - q.o, q.n), db = dot(p - q.o, q.n);
+        if (da <= 0 || db > -0.06f) continue;
+        V3 h = eye + (p - eye) * (da / (da - db)) - q.o;
+        float x = dot(h, q.u);
+        if (x > -0.05f && x < q.length + 0.05f && h.y > -0.05f && h.y < q.height + 0.05f) { behindPane = true; break; }
+      }
+      if (behindPane) continue;
       seen.valid++;
       // Depth noise lies along the line of sight, so look there for a finished surface.
       V3 ray = normalize(p - eye);
@@ -128,6 +137,13 @@ ReconMap::Seen ReconMap::integrate(const DepthFrame& f, const M4& pose) {
 bool ReconMap::known(V3 p) const {
   auto it = cells_.find(gridKey(p, kCell));
   return it != cells_.end() && it->second.quality >= kDone;
+}
+bool ReconMap::measured(V3 p, V3 n) const {
+  for (float d : {0.f, 0.06f, -0.06f}) {
+    auto it = cells_.find(gridKey(p + n * d, kCell));
+    if (it != cells_.end() && it->second.quality > 12) return true;
+  }
+  return false;
 }
 bool ReconMap::near(V3 p) const {
   for (int i = 0; i < 27; i++) {

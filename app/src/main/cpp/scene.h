@@ -9,6 +9,9 @@ class Scene {
  public:
   World* world = nullptr;     // the map being shown
   int here = 0;               // current room id
+  const std::vector<V3>* estimated = nullptr;  // filled-in plain surfaces
+  int estimatedVersion = 0;
+  const std::vector<V3>* marks = nullptr;      // corners being marked
   RoomBox all;                // box around the whole map
   bool orbit = false;         // false: through the camera, true: free 3D viewer
   bool showCamera = true;     // camera picture behind the points
@@ -24,6 +27,7 @@ class Scene {
   void draw(const M4& view, const M4& proj, const float* cameraUv);
 
   void tap(float px, float py);               // place a measuring point
+  bool ray(float px, float py, V3* origin, V3* dir) const;  // screen pixel -> map ray
   void drag(float dx, float dy);              // rotate the 3D viewer
   void zoom(float factor);
   void undoMeasure();
@@ -52,5 +56,8 @@ class Scene {
   std::vector<V3> measure_;   // consecutive pairs
   std::vector<Vertex2> tri_;
   GLuint camTex_ = 0, progCam_ = 0, progPts_ = 0, prog2d_ = 0;
+  GLuint estVao_ = 0, estVbo_ = 0;
+  int estShown_ = -1;
+  size_t estCount_ = 0;
   GLuint ptsVao_ = 0, ptsVbo_ = 0, dynVao_ = 0, dynVbo_ = 0;
 };

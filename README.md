@@ -33,6 +33,7 @@ your model at https://developers.google.com/ar/devices. Without it you only get 
 | Colour, Picture | Colour by distance or height; camera picture or black |
 | Undo | Removes the last measurement |
 | Name room | Names the room you are in |
+| Mark | Tap four corners of a mirror, window or door, then say what it is |
 | Forget | Deletes this place, or all places, from the phone |
 
 ### Auto
@@ -43,6 +44,8 @@ your model at https://developers.google.com/ar/devices. Without it you only get 
 | Held still, square to a wall, distances not checked yet | Sound check |
 | Dense depth is mostly empty | Adds ARCore's sparse tracking points |
 | Surface already scanned | Skipped |
+| Possible window, mirror or blank wall ahead | Blinks the light and compares two pictures |
+| Standing in front of a possible window or mirror | Listens for an echo |
 
 ### Places, rooms and objects
 
@@ -55,9 +58,41 @@ Bare white rooms and rooms that look identical are hard to tell apart.
   closer still improves them.
 - If the camera sees through something it remembers, such as a moved chair, that part is forgotten.
 - If two places saved separately turn out to be connected, they are joined.
-- Objects are separate things standing in a room. They get a number and a size, not a name like
-  "chair". Objects that touch count as one.
+- Objects are separate things standing in a room. Objects that touch count as one.
 - Scans stay in the app's private storage. Nothing is uploaded. Uninstalling deletes them.
+
+### Plain walls
+
+Depth on most phones comes from texture, so a plain wall gives none. If the wall around a blank area
+was measured, and ARCore's planes, its smoothed depth or the glow of the light agree, the area is
+filled in. Filled areas are **grey-violet**: they are estimated, not measured, and are not saved in
+the `.ply` file.
+
+### Doors, windows and mirrors
+
+An opening is a part of a wall the camera sees through. These clues decide what it is:
+
+| Clue | Points to |
+|---|---|
+| You walked through it, or it reaches the floor | Door |
+| Things behind it are a flipped copy of the room | Mirror |
+| Strong reflection of the phone's light | Mirror |
+| Weak reflection of the phone's light, or sun glare | Glass |
+| Echo from the wall's distance although the camera sees farther | Glass or mirror |
+| A patch of sunlight on the floor traces back to it | Window |
+| The camera model sees a TV there | Solid |
+
+Reflections and things outside are removed from the map. If the clues disagree, the app asks once.
+**Mark** always wins over automatic detection.
+
+The sun's position is calculated on the phone from the time and your rough location. The compass only
+gives a first guess: the shape of a sunlight patch corrects it. Never point the camera at the sun.
+
+### Object names
+
+Two independent guesses are combined: the 3D shape (table, chair, sofa, bed, cupboard) and a small
+camera model that runs on the phone (also TV, fridge, toilet, plant, sink, oven). A name only appears
+from 60 % certainty; otherwise the object stays unnamed.
 
 ### Sound
 
@@ -75,6 +110,10 @@ and noise weaken the echo. Use the phone's own speaker, not headphones.
 | `places.cpp` | View recognition, rooms, objects |
 | `mapper.cpp` | Saved places, position, joining maps |
 | `autopilot.cpp` | Auto mode |
+| `light.cpp` | Sun position, sunlight patches, reflections of the light |
+| `surfaces.cpp` | Plain walls, doors, windows, mirrors |
+| `objects.cpp` | Object names |
+| `detector.cpp`, `prepare.cpp` | Runs the camera model |
 | `sonar.cpp` | Chirp, echo detection, scale correction |
 | `sonar_io.cpp` | Speaker and microphone (AAudio) |
 | `scene.cpp` | OpenGL ES shaders, labels, 3D viewer |
@@ -86,11 +125,14 @@ Settings to tune (voxel size, range, confidence) are at the top of `ReconMap` in
 
     sudo apt install g++ libgles-dev libegl-dev libgl1-mesa-dri
     S=app/src/main/cpp
-    g++ -std=c++17 -O2 -I$S tests/host_sim.cpp $S/recon.cpp $S/places.cpp $S/scene.cpp -lEGL -lGLESv2 -o sim && ./sim
-    g++ -std=c++17 -O3 -I$S tests/house_sim.cpp $S/recon.cpp $S/places.cpp $S/mapper.cpp $S/autopilot.cpp -o house && ./house
+    CORE="$S/recon.cpp $S/places.cpp $S/light.cpp $S/surfaces.cpp $S/objects.cpp"
+    g++ -std=c++17 -O3 -I$S tests/host_sim.cpp $CORE $S/scene.cpp -lEGL -lGLESv2 -o sim && ./sim
+    g++ -std=c++17 -O3 -I$S tests/house_sim.cpp $CORE $S/mapper.cpp $S/autopilot.cpp -o house && ./house
+    g++ -std=c++17 -O3 -I$S tests/light_sim.cpp $CORE $S/mapper.cpp $S/prepare.cpp -o light && ./light
     g++ -std=c++17 -O2 -I$S tests/sonar_sim.cpp $S/sonar.cpp -o sonar && ./sonar
 
 `app/test.keystore` is a throwaway test key with a public password, so that updates install over
 each other. Use your own private key before publishing the app.
 
 `arcore_c_api.h` is Google's, under the Apache 2.0 licence.
+`objects.tflite` is SSDLite MobileDet trained on COCO, from google-coral/test_data, also Apache 2.0.

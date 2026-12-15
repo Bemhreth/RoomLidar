@@ -1,5 +1,6 @@
 #include "app.h"
 #include <unistd.h>
+#include <algorithm>
 #include <chrono>
 #include "log.h"
 
@@ -55,6 +56,10 @@ int App::resume(JNIEnv* env, jobject context, jobject activity, const std::strin
   sessionRunning_ = texturePending_ = geometryPending_ = true;
   mapper.beginSession();
   lastDepth_ = 0;
+  blink_.active = false;
+  east_ = north_ = V3{};
+  nextPlanes_ = nextSun_ = nextDetect_ = nextPicture_ = 0;
+  if (torch_) configure();
   fit_.clear();
   if (sound_) sonar_.start();
   return kReady;
@@ -72,7 +77,7 @@ bool App::configure() {
   ArConfig_create(session_, &c);
   ArConfig_setDepthMode(session_, c, depthOk_ ? AR_DEPTH_MODE_AUTOMATIC : AR_DEPTH_MODE_DISABLED);
   ArConfig_setFocusMode(session_, c, AR_FOCUS_MODE_AUTO);
-  ArConfig_setPlaneFindingMode(session_, c, AR_PLANE_FINDING_MODE_DISABLED);
+  ArConfig_setPlaneFindingMode(session_, c, AR_PLANE_FINDING_MODE_HORIZONTAL_AND_VERTICAL);
   ArConfig_setLightEstimationMode(session_, c, AR_LIGHT_ESTIMATION_MODE_DISABLED);
   ArConfig_setFlashMode(session_, c, torch_ ? AR_FLASH_MODE_TORCH : AR_FLASH_MODE_OFF);
   // LATEST_CAMERA_IMAGE keeps drawing smooth instead of waiting for the camera.
@@ -135,12 +140,19 @@ void App::drawFrame() {
   if (tracking == AR_TRACKING_STATE_TRACKING) {
     if (depthOk_) readDepth(camera, now);
     if (!depthOk_ || autopilot_.out.sparse) readSparsePoints();
+    if (now >= nextPlanes_) { nextPlanes_ = now + 1; readPlanes(); }
+    if (now >= nextSun_) { nextSun_ = now + 5; updateSun(); }
+    std::vector<Detection> found;
+    GrayImage taken;
+    M4 takenPose;
+    if (detector_.poll(&found, &taken, &takenPose)) mapper.onDetections(found, taken, takenPose);
     if (now - lastRoom_ > 1) {
       lastRoom_ = now;
       scene.all = mapper.world.map.estimateRoom();
     }
     text = describe();
   } else {
+    if (blink_.active) { blink_.active = false; setLight(blink_.lampFirst); }
     scene.centre = 0;
     wall_ = 0;
     GrayImage unused;
@@ -160,9 +172,10 @@ void App::drawFrame() {
   senses_.wallSteady = wall_ > 0 ? now - wallSteadySince_ : 0;
   senses_.soundDone = mapper.world.scaleChecked;
   senses_.micAllowed = mic_;
+  senses_.probe = mapper.echoTarget() > 0;
   autopilot_.update(senses_);
   if (autopilot_.on) {
-    if (autopilot_.out.light != torch_) setLight(autopilot_.out.light);
+    if (!blink_.active && autopilot_.out.light != torch_) setLight(autopilot_.out.light);
     if (autopilot_.out.sound != sound_) setSound(autopilot_.out.sound);
     text += "\n" + autopilot_.why;
   } else {
@@ -182,6 +195,10 @@ void App::drawFrame() {
     lastRoom_ = 0;
   }
   scene.here = mapper.here;
+  scene.estimated = &mapper.estimated;
+  scene.estimatedVersion = mapper.estimatedVersion;
+  scene.marks = &mapper.corners();
+  question_ = mapper.question();
   view_ = mul(view_, rigidInverse(mapper.toMap));
   scene.draw(view_, proj_, uv_);
 }
@@ -190,7 +207,11 @@ std::string App::describe() const {
   char t[200];
   std::string s;
   const World& w = mapper.world;
-  if (!mapper.scanning) s = "Paused";
+  if (mapper.marking()) {
+    snprintf(t, sizeof t, "Tap corner %d of 4 of the mirror, window or door", int(mapper.marks()) + 1);
+    s = t;
+  }
+  else if (!mapper.scanning) s = "Paused";
   else if (w.map.full()) s = "Memory full: save this scan or forget it";
   else if (mapper.checking()) s = "Checking where I am...";
   else if (!depthOk_) s = "No depth support on this phone: sparse points only, rooms are not recognised";
@@ -211,6 +232,21 @@ std::string App::describe() const {
   } else if (depthOk_ && w.map.points().size() > 20000) {
     s += "\nRoom not known yet: show me all four walls";
   }
+  // What was recognised in this room, with how sure the app is.
+  std::string list;
+  for (auto& o : w.surf.openings)
+    if (o.room == mapper.here && o.kind != kUnknown && o.kind != kSolid) {
+      snprintf(t, sizeof t, "%s%s %.0f%%", list.empty() ? "" : ", ", kindName(o.kind), o.sure * 100);
+      list += t;
+    }
+  for (auto& i : w.items)
+    if (i.room == mapper.here && i.label) {
+      snprintf(t, sizeof t, "%s%s %.0f%%", list.empty() ? "" : ", ", labelName(i.label), i.sure * 100);
+      list += t;
+    }
+  if (!list.empty()) s += "\n" + list;
+  if (mapper.sunPatchCut()) s += "\nSunlight on the floor: show me the whole bright patch";
+  else if (sunHeight_ > 0.05f && sunHeight_ < 0.35f && !mapper.room()) s += "\nLow sun: a good time to scan plain walls";
   if (mapper.recognised) s += "\nI know this place: ";
   else if (mapper.savedPlaces()) s += "\nNot a place I remember so far: ";
   if (mapper.recognised || mapper.savedPlaces())
@@ -219,7 +255,7 @@ std::string App::describe() const {
 }
 
 // Copies the brightness part of the camera picture and measures how light it is.
-void App::readPicture(const ArCamera* camera, GrayImage* g) {
+void App::readPicture(const ArCamera* camera, GrayImage* g, const M4* pose) {
   ArImage* image = nullptr;
   if (ArFrame_acquireCameraImage(session_, frame_, &image) != AR_SUCCESS) return;
   nextPicture_ = senses_.now + 0.3;
@@ -236,7 +272,7 @@ void App::readPicture(const ArCamera* camera, GrayImage* g) {
       memcpy(&picture_[size_t(r) * w], y + size_t(r) * stride, size_t(w));
       if (r % 8 == 0) for (int c = 0; c < w; c += 8) sum += picture_[size_t(r) * w + c];
     }
-    senses_.brightness = float(sum) / (((w + 7) / 8) * ((h + 7) / 8));
+    if (!blink_.active) senses_.brightness = float(sum) / (((w + 7) / 8) * ((h + 7) / 8));
     ArCameraIntrinsics* k = nullptr;
     ArCameraIntrinsics_create(session_, &k);
     ArCamera_getImageIntrinsics(session_, camera, k);
@@ -250,9 +286,143 @@ void App::readPicture(const ArCamera* camera, GrayImage* g) {
       g->fy *= float(h) / ih; g->cy *= float(h) / ih;
       g->px = picture_.data();
       g->width = w; g->height = h; g->stride = w;
+      // About once a second the colour picture goes to the object model.
+      int32_t planes = 0, ulen = 0, vlen = 0;
+      ArImage_getNumberOfPlanes(session_, image, &planes);
+      if (pose && planes == 3 && mapper.here && !blink_.active && senses_.now >= nextDetect_ && detector_.ready()) {
+        ColourImage c;
+        c.y = y; c.width = w; c.height = h; c.yStride = stride;
+        ArImage_getPlaneData(session_, image, 1, &c.u, &ulen);
+        ArImage_getPlaneData(session_, image, 2, &c.v, &vlen);
+        ArImage_getPlaneRowStride(session_, image, 1, &c.uvStride);
+        ArImage_getPlanePixelStride(session_, image, 1, &c.uvStep);
+        int need = (h / 2 - 1) * c.uvStride + (w / 2 - 1) * c.uvStep + 1;
+        if (c.u && c.v && ulen >= need && vlen >= need) {
+          detector_.submit(c, *g, *pose);
+          nextDetect_ = senses_.now + 1;
+        }
+      }
     }
   }
   ArImage_release(image);
+}
+
+// Takes one picture, switches the lamp, waits for it to settle, takes another and compares.
+void App::blink(const ArCamera* camera, const M4& pose, double now) {
+  Blink& b = blink_;
+  if (!b.active) {
+    if (!autopilot_.on || now < b.next || !mapper.wantsBlink()) return;
+    GrayImage g;
+    readPicture(camera, &g);
+    if (!g.px) return;
+    b.px = picture_;
+    b.g = g;
+    b.g.px = b.px.data();
+    b.pose = pose;
+    b.lampFirst = torch_;
+    b.active = true;
+    b.due = now + 0.45;
+    setLight(!torch_);
+    return;
+  }
+  if (now < b.due) return;
+  GrayImage g;
+  readPicture(camera, &g);
+  if (!g.px && now < b.due + 1) return;  // try again with the next picture
+  bool still = pose.m[8] * b.pose.m[8] + pose.m[9] * b.pose.m[9] + pose.m[10] * b.pose.m[10] > 0.99f;
+  if (g.px && still) {
+    if (b.lampFirst) mapper.onBlink(g, pose, b.g, b.pose);
+    else mapper.onBlink(b.g, b.pose, g, pose);
+  }
+  setLight(b.lampFirst);
+  b.active = false;
+  b.next = now + 2.5;
+}
+
+// Flat surfaces ARCore found by itself support the walls we know.
+void App::readPlanes() {
+  ArTrackableList* list = nullptr;
+  ArTrackableList_create(session_, &list);
+  ArSession_getAllTrackables(session_, AR_TRACKABLE_PLANE, list);
+  int32_t n = 0;
+  ArTrackableList_getSize(session_, list, &n);
+  ArPose* pose = nullptr;
+  ArPose_create(session_, nullptr, &pose);
+  for (int32_t i = 0; i < n; i++) {
+    ArTrackable* t = nullptr;
+    ArTrackableList_acquireItem(session_, list, i, &t);
+    if (!t) continue;
+    ArTrackingState state;
+    ArTrackable_getTrackingState(session_, t, &state);
+    ArPlane* plane = ArAsPlane(t);
+    int32_t size = 0;
+    if (state == AR_TRACKING_STATE_TRACKING) ArPlane_getPolygonSize(session_, plane, &size);
+    if (size >= 6 && size < 2000) {
+      std::vector<float> xz(static_cast<size_t>(size));
+      ArPlane_getPolygon(session_, plane, xz.data());
+      ArPlane_getCenterPose(session_, plane, pose);
+      M4 m;
+      ArPose_getMatrix(session_, pose, m.m);
+      V3 normal{m.m[4], m.m[5], m.m[6]};
+      float x0 = 1e9f, x1 = -1e9f, z0 = 1e9f, z1 = -1e9f;
+      for (int k = 0; k + 1 < size; k += 2) {
+        x0 = std::min(x0, xz[k]); x1 = std::max(x1, xz[k]);
+        z0 = std::min(z0, xz[k + 1]); z1 = std::max(z1, xz[k + 1]);
+      }
+      if (x1 - x0 < 20 && z1 - z0 < 20)
+        for (float x = x0; x <= x1; x += 0.1f)
+          for (float z = z0; z <= z1; z += 0.1f) {
+            bool inside = false;
+            for (int a = 0, c = size - 2; a + 1 < size; c = a, a += 2)
+              if ((xz[a + 1] > z) != (xz[c + 1] > z) &&
+                  x < (xz[c] - xz[a]) * (z - xz[a + 1]) / (xz[c + 1] - xz[a + 1]) + xz[a]) inside = !inside;
+            if (inside) mapper.flatPoint(transform(m, {x, 0, z}), normal);
+          }
+    }
+    ArTrackable_release(t);
+  }
+  ArPose_destroy(pose);
+  ArTrackableList_destroy(list);
+}
+
+void App::compass(const float q[4], float declination) {
+  if (!sessionRunning_ || !frame_) return;
+  int64_t stamp = 0;
+  ArFrame_getTimestamp(session_, frame_, &stamp);
+  if (stamp == 0) return;  // no camera frame yet
+  ArPose* pose = nullptr;
+  M4 m;
+  ArPose_create(session_, nullptr, &pose);
+  ArFrame_getAndroidSensorPose(session_, frame_, pose);
+  ArPose_getMatrix(session_, pose, m.m);
+  ArPose_destroy(pose);
+  // Magnetic east and north as seen by the phone: rows of the rotation vector's matrix.
+  float x = q[0], y = q[1], z = q[2], w = q[3];
+  V3 e{1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)};
+  V3 n{2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)};
+  float c = std::cos(declination), s = std::sin(declination);
+  V3 te = e * c + n * s, tn = n * c - e * s;  // true east and north
+  auto toSession = [&](V3 d) {
+    return V3{m.m[0] * d.x + m.m[4] * d.y + m.m[8] * d.z, 0, m.m[2] * d.x + m.m[6] * d.y + m.m[10] * d.z};
+  };
+  float k = length(north_) > 0 ? 0.04f : 1.f;
+  east_ = east_ + (toSession(te) - east_) * k;
+  north_ = north_ + (toSession(tn) - north_) * k;
+}
+
+void App::updateSun() {
+  if (!placeKnown_ || length(north_) < 0.3f || length(east_) < 0.3f) { mapper.setSun({0, -1, 0}); return; }
+  double unixTime = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
+  V3 s = sunDirection(unixTime, lat_, lon_);
+  sunHeight_ = s.z;
+  V3 n = normalize(north_), e = normalize(east_);
+  mapper.setSun(normalize(e * s.x + n * s.y + V3{0, s.z, 0}));
+}
+
+void App::tap(float x, float y) {
+  V3 o, d;
+  if (!mapper.marking()) scene.tap(x, y);
+  else if (scene.ray(x, y, &o, &d)) mapper.markAt(o, d);
 }
 
 void App::setLight(bool on) {
@@ -308,8 +478,24 @@ void App::readDepth(const ArCamera* camera, double now) {
           usable += f.mm(u, v) > 0 && f.confidence(u, v) >= ReconMap::kMinConfidence;
       senses_.depthShare += (float(usable) / looked - senses_.depthShare) * 0.1f;
       GrayImage g;
-      if (now >= nextPicture_) readPicture(camera, &g);
-      mapper.onFrame(f, g, m, now);
+      if (now >= nextPicture_ && !blink_.active) readPicture(camera, &g, &m);
+      // ARCore's smoothed depth is partly guessed, so it only supports other evidence.
+      ArImage* smooth = nullptr;
+      DepthFrame soft;
+      if (ArFrame_acquireDepthImage16Bits(session_, frame_, &smooth) == AR_SUCCESS) {
+        soft = f;
+        soft.conf = nullptr;
+        ArImage_getWidth(session_, smooth, &soft.width);
+        ArImage_getHeight(session_, smooth, &soft.height);
+        ArImage_getPlaneData(session_, smooth, 0, &soft.depth, &len);
+        ArImage_getPlaneRowStride(session_, smooth, 0, &soft.depthRowStride);
+        ArImage_getPlanePixelStride(session_, smooth, 0, &soft.depthPixelStride);
+        float kx = float(soft.width) / f.width, ky = float(soft.height) / f.height;
+        soft.fx *= kx; soft.cx *= kx; soft.fy *= ky; soft.cy *= ky;
+      }
+      mapper.onFrame(f, g, m, now, soft);
+      if (smooth) ArImage_release(smooth);
+      blink(camera, m, now);
       float w = facingWall(f);
       if (w <= 0 || std::fabs(w - wall_) > 0.025f) { wallSteadySince_ = now; wall_ = w; }
       else wall_ += (w - wall_) * 0.3f;
@@ -343,8 +529,19 @@ void App::updateSound(float wall, double now) {
     soundNote_ = "Sound: speaker or microphone unavailable";
     return;
   }
-  float echo = 0;
-  if (sonar_.poll(&echo) && echo > 0) {
+  float echo = 0, loud = 0;
+  bool heard = sonar_.poll(&echo, &loud);
+  if (heard && wall > 0 && echo > 0 && std::fabs(echo - wall) < 0.12f)
+    wallLoudness_ = wallLoudness_ > 0 ? wallLoudness_ + (loud - wallLoudness_) * 0.2f : loud;
+  if (heard && mapper.echoTarget() > 0) {
+    // In front of a possible window or mirror: does something solid answer at the wall?
+    float k = 1, off = -0.03f;
+    fit_.solve(&k, &off);
+    mapper.onEcho(echo > 0 ? (echo - off) / k : 0, wallLoudness_ <= 0 || loud > 0.35f * wallLoudness_);
+    soundNote_ = "Sound: listening for glass";
+    return;
+  }
+  if (heard && echo > 0) {
     soundMetres_ = echo;
     lastEcho_ = now;
     // Only compare when the phone is still and squarely facing one flat surface.
@@ -398,6 +595,7 @@ void App::command(int id) {
       autopilot_.out.light = torch_;
       autopilot_.out.sound = false;
       break;
+    case 10: mapper.startMarking(); break;
     case 9: autopilot_.on = false; setSound(!sound_); break;
   }
 }

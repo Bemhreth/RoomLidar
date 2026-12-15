@@ -12,7 +12,7 @@ class SonarIo {
   void stop();
   bool running() const { return in_ && out_ && !failed_; }
   // Returns true when a new echo analysis ran; *metres is 0 if no echo was found.
-  bool poll(float* metres);
+  bool poll(float* metres, float* loudness);
 
  private:
   static aaudio_data_callback_result_t onPlay(AAudioStream*, void* self, void* data, int32_t n);

@@ -14,6 +14,7 @@ class Autopilot {
     double wallSteady = 0;     // how long the phone has held still there
     bool soundDone = false;    // distances were already checked by sound
     bool micAllowed = true;
+    bool probe = false;        // facing a possible window or mirror: listen for an echo
   };
   struct Out { bool light = false, sound = false, sparse = false; } out;
   std::string why;

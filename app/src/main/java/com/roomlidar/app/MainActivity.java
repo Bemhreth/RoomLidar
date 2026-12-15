@@ -4,8 +4,16 @@ import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
+import android.hardware.GeomagneticField;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
+import android.location.Location;
+import android.location.LocationManager;
 import android.net.Uri;
 import android.opengl.GLSurfaceView;
 import android.os.Bundle;
@@ -13,6 +21,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.text.InputFilter;
+import android.util.Log;
 import android.view.GestureDetector;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -24,24 +33,31 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
 import javax.microedition.khronos.egl.EGLConfig;
 import javax.microedition.khronos.opengles.GL10;
 
 /** Thin shell: permissions, buttons and touch. Everything else happens in C++. */
 public class MainActivity extends Activity implements GLSurfaceView.Renderer {
-    private static final int ASK_START = 1, ASK_MIC = 2, PICK_FILE = 3;
+    private static final int ASK_START = 1, ASK_MIC = 2, PICK_FILE = 3, ASK_PLACE = 4;
     private static final int SCAN = 0, VIEW = 1, CAMERA = 2, COLOUR = 3, LIGHT = 4, UNDO = 5, FORGET_HERE = 6,
-            FORGET_ALL = 7, AUTO = 8, SOUND = 9;
+            FORGET_ALL = 7, AUTO = 8, SOUND = 9, MARK = 10;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private GLSurfaceView gl;
     private TextView status;
     private Button scan, view, auto;
-    private boolean scanning = true, orbit, autoOn = true, running, askedCamera;
+    private SensorManager sensors;
+    private float declination;
+    private long lastCompass;
+    private boolean asking, scanning = true, orbit, autoOn = true, running, askedCamera;
 
     private final Runnable poll = new Runnable() {
         @Override public void run() {
             status.setText(Native.status());
+            int q = Native.question();
+            if (q != 0 && !asking) ask(q);
             handler.postDelayed(this, 200);
         }
     };
@@ -86,6 +102,7 @@ public class MainActivity extends Activity implements GLSurfaceView.Renderer {
         button(b, "Picture", () -> send(CAMERA));
         button(c, "Undo", () -> send(UNDO));
         button(c, "Name room", this::nameRoom);
+        button(c, "Mark", () -> send(MARK));
         button(c, "Forget", this::forget);
         root.addView(bar, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
         // Keep the text and buttons clear of the system bars.
@@ -96,6 +113,68 @@ public class MainActivity extends Activity implements GLSurfaceView.Renderer {
         });
         setContentView(root);
         setUpTouch();
+        sensors = getSystemService(SensorManager.class);
+        loadModel();
+    }
+
+    /** The object model is optional: without it, names come from the 3D shape alone. */
+    private void loadModel() {
+        new Thread(() -> {
+            try (InputStream in = getAssets().open("objects.tflite")) {
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                byte[] buffer = new byte[65536];
+                for (int n; (n = in.read(buffer)) > 0; ) out.write(buffer, 0, n);
+                final byte[] data = out.toByteArray();
+                gl.queueEvent(() -> Native.loadModel(data));
+            } catch (Exception e) {
+                Log.e("RoomLidar", "object model", e);
+            }
+        }).start();
+    }
+
+    private final SensorEventListener compass = new SensorEventListener() {
+        @Override public void onSensorChanged(SensorEvent e) {
+            if (e.timestamp - lastCompass < 200_000_000L || e.values.length < 4) return;
+            lastCompass = e.timestamp;
+            final float x = e.values[0], y = e.values[1], z = e.values[2], w = e.values[3], d = declination;
+            gl.queueEvent(() -> Native.compass(x, y, z, w, d));
+        }
+        @Override public void onAccuracyChanged(Sensor s, int accuracy) {}
+    };
+
+    /** A rough location is enough to know where the sun stands. It never leaves the phone. */
+    private void findPlace() {
+        if (!allowed(Manifest.permission.ACCESS_COARSE_LOCATION)) return;
+        LocationManager manager = getSystemService(LocationManager.class);
+        Location best = null;
+        for (String p : manager.getProviders(true)) {
+            try {
+                Location l = manager.getLastKnownLocation(p);
+                if (l != null && (best == null || l.getTime() > best.getTime())) best = l;
+            } catch (SecurityException ignored) { }  // needs precise location: skip this source
+        }
+        if (best == null) return;
+        final double lat = best.getLatitude(), lon = best.getLongitude();
+        declination = (float) Math.toRadians(new GeomagneticField((float) lat, (float) lon,
+                (float) best.getAltitude(), System.currentTimeMillis()).getDeclination());
+        gl.queueEvent(() -> Native.place(lat, lon));
+    }
+
+    private void ask(final int id) {
+        asking = true;
+        final String[] names = {"Door or open gap", "Window or glass", "Mirror", "Solid (TV, picture, metal)"};
+        new AlertDialog.Builder(this)
+                .setTitle(id < 0 ? "What did you mark?" : "I am not sure about this opening. What is it?")
+                .setItems(names, (d, which) -> reply(id, which + 1))
+                .setNegativeButton(id < 0 ? "Cancel" : "Don't know", (d, w) -> reply(id, -1))
+                .setOnCancelListener(d -> reply(id, -1))
+                .show();
+    }
+    private void reply(int id, int kind) {
+        gl.queueEvent(() -> {
+            Native.answer(id, kind);
+            runOnUiThread(() -> asking = false);
+        });
     }
 
     private int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
@@ -207,10 +286,19 @@ public class MainActivity extends Activity implements GLSurfaceView.Renderer {
             if (!askedCamera) {
                 askedCamera = true;
                 requestPermissions(new String[] {Manifest.permission.CAMERA,
-                        Manifest.permission.RECORD_AUDIO}, ASK_START);
+                        Manifest.permission.RECORD_AUDIO,
+                        Manifest.permission.ACCESS_COARSE_LOCATION}, ASK_START);
             } else {
                 status.setText("Camera access is needed. Allow it in Settings > Apps > Room Lidar.");
             }
+            return;
+        }
+        // Updated from an older version: ask for the rough location once.
+        SharedPreferences memory = getPreferences(MODE_PRIVATE);
+        if (!allowed(Manifest.permission.ACCESS_COARSE_LOCATION) && !askedCamera
+                && !memory.getBoolean("askedPlace", false)) {
+            memory.edit().putBoolean("askedPlace", true).apply();
+            requestPermissions(new String[] {Manifest.permission.ACCESS_COARSE_LOCATION}, ASK_PLACE);
             return;
         }
         Native.micAllowed(allowed(Manifest.permission.RECORD_AUDIO));
@@ -218,12 +306,16 @@ public class MainActivity extends Activity implements GLSurfaceView.Renderer {
         if (r == Native.READY) {
             running = true;
             gl.onResume();
+            findPlace();
+            Sensor s = sensors.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR);
+            if (s != null) sensors.registerListener(compass, s, SensorManager.SENSOR_DELAY_UI);
         }
         if (r != Native.INSTALLING) handler.post(poll);
     }
     @Override protected void onPause() {
         super.onPause();
         handler.removeCallbacks(poll);
+        sensors.unregisterListener(compass);
         gl.onPause();  // stops the GL thread first, so C++ is never used from two threads
         if (running) Native.pause();
         running = false;
