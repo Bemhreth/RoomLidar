@@ -10,6 +10,7 @@
 #include "mapper.h"
 #include "scene.h"
 #include "sonar_io.h"
+#include "walk.h"
 
 class App {
  public:
@@ -34,12 +35,31 @@ class App {
   void setPlace(double lat, double lon) { lat_ = lat; lon_ = lon; placeKnown_ = true; }
   // Android's rotation vector and the local magnetic declination in radians.
   void compass(const float q[4], float declination);
+  // --- walking mode ---
+  bool startWalk(const std::string& folder, double unixTime);
+  void stopWalk();
+  void gps(LatLon at, float h, float v, bool external, double age);
+  void setTagKind(int kind) { tagKind_ = kind; }
+  void setSurface(int kind) { if (walk.active()) walk.survey.surface(kind); }
+  void undoTag() { if (walk.active()) walk.survey.undoTag(); }
+  void photoNow() { walk.photoNow(); }
+  void nameTag(int i, const std::string& name);
+  void knownPoint(int i, LatLon at, bool hasHeight, bool use);
+  void setHeat(int level) { walk.setHeat(level); }
+  Walk walk;
   // --- any thread ---
+  int walkState() const { return walkState_; }   // 0 rooms, 1 walking, 2 writing files
+  int nameFor() { return nameFor_.exchange(0); }  // tag + 1 that needs a name, -(tag + 1) a known point
   int question() const { return question_; }
   std::string status();
 
  private:
   bool configure();
+  void walkFrame(const ArCamera* camera, double now);
+  bool grabShot(const ArCamera* camera, const M4& pose, CameraShot* s);
+  void pickCamera(bool sharp);
+  void placeTag(float x, float y);
+  void leaveWalk();
   void readDepth(const ArCamera* camera, double now);
   void readPicture(const ArCamera* camera, GrayImage* g, const M4* pose = nullptr);
   void readPlanes();
@@ -77,6 +97,13 @@ class App {
     GrayImage g;
     M4 pose{};
   } blink_;
+
+  World walkWorld_;             // points shown while walking
+  std::vector<Scene::Pin> pins_;
+  std::atomic<int> walkState_{0}, nameFor_{0};
+  int tagKind_ = -1;
+  double nextWalkDepth_ = 0, nextPins_ = 0, nextNorth_ = 0, lostSince_ = 0;
+  std::string tagNote_;
 
   Detector detector_;
   bool placeKnown_ = false;

@@ -94,6 +94,38 @@ Two independent guesses are combined: the 3D shape (table, chair, sofa, bed, cup
 camera model that runs on the phone (also TV, fridge, toilet, plant, sink, oven). A name only appears
 from 60 % certainty; otherwise the object stays unnamed.
 
+### Walking mode (map data)
+
+**Walk outside** records a walk for mapping. It works without the Depth API too, but still needs ARCore.
+
+1. Start under open sky and wait until the app shows a map position.
+2. Point the phone at the side of the road and walk normally. Far points come from comparing pictures
+   1 to 6 m apart, so they need sideways movement; pointing straight ahead gives few.
+3. **Tag**: choose what you are marking once, then tap each one on the screen. Road width takes two
+   taps. **Surface** applies from where you stand until you change it.
+4. Finish where you started, looking the same way, so the loop can be closed. Press **Finish** before
+   leaving the app: until then only the path and tags are saved regularly, not the 3D points.
+
+**Known points** are places whose position was measured by surveying equipment. Tap one and type its
+position: it either corrects the walk or, with the tick box, only checks it. `report.txt` then shows
+the real error. Without known points all errors are estimates.
+
+**RTK receiver**: let the receiver's app (for example SW Maps or Lefebure NTRIP Client) provide its
+position as Android's mock location. Mount the antenna directly above the phone. The distance between
+antenna and phone is not corrected.
+
+| File in the ZIP | Content |
+|---|---|
+| `walk.geojson` | Path by surface, tags, road widths, each with `accuracy_m` |
+| `points.las` | 3D points in WGS84 / UTM, with colour, ground class, and range error in cm as "user data" |
+| `photos/`, `photos.csv` | Photos with corrected GPS tags, direction, lens values and camera pose |
+| `report.txt` | Distances, GPS quality, loops, checks against known points |
+| `gnss_raw.csv`, `motion.csv` | Raw satellite and motion readings for later processing |
+
+Heads and vehicles found by the object model are blocked out before a photo is stored. The model
+misses some, mostly small and distant ones, so check photos before publishing. If the model is not
+available, photos are kept unblurred and marked `no` in `photos.csv`.
+
 ### Sound
 
 Turn the media volume up. With Auto on, the phone chirps when you hold it still and square to a wall. Hold it still,
@@ -114,6 +146,11 @@ and noise weaken the echo. Use the phone's own speaker, not headphones.
 | `surfaces.cpp` | Plain walls, doors, windows, mirrors |
 | `objects.cpp` | Object names |
 | `detector.cpp`, `prepare.cpp` | Runs the camera model |
+| `walk.cpp` | Walking mode: photos, background work |
+| `survey.cpp` | Walk data: points, tags, loops, GeoJSON, LAS |
+| `track.cpp` | Path correction with GPS, loops and known points |
+| `far.cpp` | Long-range points |
+| `geo.cpp`, `jpeg.cpp` | Map coordinates, photos with GPS tags |
 | `sonar.cpp` | Chirp, echo detection, scale correction |
 | `sonar_io.cpp` | Speaker and microphone (AAudio) |
 | `scene.cpp` | OpenGL ES shaders, labels, 3D viewer |
@@ -129,6 +166,9 @@ Settings to tune (voxel size, range, confidence) are at the top of `ReconMap` in
     g++ -std=c++17 -O3 -I$S tests/host_sim.cpp $CORE $S/scene.cpp -lEGL -lGLESv2 -o sim && ./sim
     g++ -std=c++17 -O3 -I$S tests/house_sim.cpp $CORE $S/mapper.cpp $S/autopilot.cpp -o house && ./house
     g++ -std=c++17 -O3 -I$S tests/light_sim.cpp $CORE $S/mapper.cpp $S/prepare.cpp -o light && ./light
+    WALK="$S/recon.cpp $S/places.cpp $S/track.cpp $S/far.cpp $S/geo.cpp $S/jpeg.cpp $S/survey.cpp"
+    g++ -std=c++17 -O3 -I$S tests/walk_sim.cpp $WALK -o walk && ./walk
+    g++ -std=c++17 -O3 -I$S tests/walk_run.cpp $WALK $S/walk.cpp -lpthread -o walkrun && ./walkrun
     g++ -std=c++17 -O2 -I$S tests/sonar_sim.cpp $S/sonar.cpp -o sonar && ./sonar
 
 `app/test.keystore` is a throwaway test key with a public password, so that updates install over

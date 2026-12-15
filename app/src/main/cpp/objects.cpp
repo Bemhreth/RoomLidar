@@ -2,11 +2,13 @@
 #include <algorithm>
 
 const char* labelName(int l) {
-  static const char* n[] = {"object", "table", "chair", "sofa", "bed", "cupboard", "TV", "fridge", "toilet", "plant", "sink", "oven"};
+  static const char* n[] = {"object", "table", "chair", "sofa", "bed", "cupboard", "TV", "fridge", "toilet", "plant", "sink", "oven", "person", "vehicle"};
   return n[l < 0 || l >= kLabels ? 0 : l];
 }
 int labelFromCoco(int c) {
   switch (c) {
+    case 0: return lPerson;
+    case 2: case 3: case 5: case 7: return lVehicle;  // car, motorcycle, bus, truck
     case 61: return lChair;
     case 62: return lSofa;
     case 63: return lPlant;

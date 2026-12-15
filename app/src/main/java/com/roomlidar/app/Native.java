@@ -29,5 +29,21 @@ final class Native {
     static native void compass(float x, float y, float z, float w, float declination);
     static native boolean loadModel(byte[] data);
 
+    // Walking mode
+    static native boolean startWalk(String folder, double unixSeconds);
+    static native void stopWalk();
+    /** 0 = rooms, 1 = walking, 2 = writing files. */
+    static native int walkState();
+    /** A tag that needs a name (index + 1), a known point (-(index + 1)), or 0. */
+    static native int nameFor();
+    static native void gps(double lat, double lon, double alt, float h, float v, boolean external, double age);
+    static native void tagKind(int kind);
+    static native void surface(int kind);
+    static native void undoTag();
+    static native void photoNow();
+    static native void nameTag(int index, String name);
+    static native void knownPoint(int index, double lat, double lon, double alt, boolean hasHeight, boolean use);
+    static native void heat(int level);
+
     private Native() {}
 }

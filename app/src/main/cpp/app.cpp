@@ -55,6 +55,7 @@ int App::resume(JNIEnv* env, jobject context, jobject activity, const std::strin
   }
   sessionRunning_ = texturePending_ = geometryPending_ = true;
   mapper.beginSession();
+  walk.interrupted();
   lastDepth_ = 0;
   blink_.active = false;
   east_ = north_ = V3{};
@@ -69,6 +70,7 @@ void App::pause() {
   sonar_.stop();
   if (sessionRunning_) ArSession_pause(session_);
   sessionRunning_ = false;
+  if (walk.active()) walk.survey.write(false);
   if (opened_) mapper.save();
 }
 
@@ -81,7 +83,8 @@ bool App::configure() {
   ArConfig_setLightEstimationMode(session_, c, AR_LIGHT_ESTIMATION_MODE_DISABLED);
   ArConfig_setFlashMode(session_, c, torch_ ? AR_FLASH_MODE_TORCH : AR_FLASH_MODE_OFF);
   // LATEST_CAMERA_IMAGE keeps drawing smooth instead of waiting for the camera.
-  ArConfig_setUpdateMode(session_, c, AR_UPDATE_MODE_LATEST_CAMERA_IMAGE);
+  // Walking waits for each new picture instead, which halves the drawing and keeps it cooler.
+  ArConfig_setUpdateMode(session_, c, walkState_ == 1 ? AR_UPDATE_MODE_BLOCKING : AR_UPDATE_MODE_LATEST_CAMERA_IMAGE);
   ArStatus r = ArSession_configure(session_, c);
   ArConfig_destroy(c);
   return r == AR_SUCCESS;
@@ -135,6 +138,23 @@ void App::drawFrame() {
 
   double now = seconds();
   senses_.now = now;
+  if (walkState_ != 0) {
+    if (walk.finished()) leaveWalk();
+    else if (walkState_ == 2) setStatus("Writing the walk's files...");
+    else if (tracking == AR_TRACKING_STATE_TRACKING) {
+      if (lostSince_ > 0 && now - lostSince_ > 2) walk.interrupted();
+      lostSince_ = 0;
+      walkFrame(camera, now);
+    } else {
+      if (lostSince_ == 0) lostSince_ = now;
+      scene.centre = 0;
+      setStatus("Position lost: stand still and point at something with texture\n" + walk.survey.summary());
+    }
+    ArCamera_release(camera);
+    scene.here = 0;
+    scene.draw(view_, proj_, uv_);
+    return;
+  }
   senses_.tooDark = false;
   std::string text;
   if (tracking == AR_TRACKING_STATE_TRACKING) {
@@ -420,9 +440,235 @@ void App::updateSun() {
 }
 
 void App::tap(float x, float y) {
+  if (walkState_ == 1 && tagKind_ >= 0 && !scene.orbit) { placeTag(x, y); return; }
   V3 o, d;
   if (!mapper.marking()) scene.tap(x, y);
   else if (scene.ray(x, y, &o, &d)) mapper.markAt(o, d);
+}
+
+// ---------------------------------------------------------------- walking mode
+// Walking needs sharp pictures for photos and far points; rooms work with small ones.
+// The session must be stopped while the camera is switched.
+void App::pickCamera(bool sharp) {
+  if (!session_ || !sessionRunning_) return;
+  ArCameraConfigFilter* filter = nullptr;
+  ArCameraConfigList* list = nullptr;
+  ArCameraConfigFilter_create(session_, &filter);
+  ArCameraConfigFilter_setFacingDirection(session_, filter, AR_CAMERA_CONFIG_FACING_DIRECTION_BACK);
+  ArCameraConfigFilter_setTargetFps(session_, filter, AR_CAMERA_CONFIG_TARGET_FPS_30);
+  ArCameraConfigList_create(session_, &list);
+  ArSession_getSupportedCameraConfigsWithFilter(session_, filter, list);
+  int32_t n = 0, bestArea = sharp ? 0 : 1 << 30, best = -1;
+  ArCameraConfigList_getSize(session_, list, &n);
+  ArCameraConfig* c = nullptr;
+  ArCameraConfig_create(session_, &c);
+  for (int32_t i = 0; i < n; i++) {
+    int32_t w = 0, h = 0;
+    ArCameraConfigList_getItem(session_, list, i, c);
+    ArCameraConfig_getImageDimensions(session_, c, &w, &h);
+    int32_t area = w * h;
+    if (sharp ? area > bestArea && area <= 1920 * 1440 : area < bestArea && area >= 640 * 480) { bestArea = area; best = i; }
+  }
+  if (best >= 0) {
+    ArCameraConfigList_getItem(session_, list, best, c);
+    ArSession_pause(session_);
+    if (ArSession_setCameraConfig(session_, c) != AR_SUCCESS) LOGE("camera setting refused");
+    configure();
+    if (ArSession_resume(session_) != AR_SUCCESS) {
+      sessionRunning_ = false;
+      setStatus("The camera did not restart. Leave the app and open it again.");
+    }
+    geometryPending_ = texturePending_ = true;
+    lastDepth_ = 0;
+  }
+  ArCameraConfig_destroy(c);
+  ArCameraConfigList_destroy(list);
+  ArCameraConfigFilter_destroy(filter);
+}
+
+bool App::startWalk(const std::string& folder, double unixTime) {
+  if (walkState_ != 0 || !sessionRunning_) return false;
+  if (!walk.start(folder, unixTime, seconds())) return false;
+  mapper.save();
+  if (sound_) setSound(false);
+  blink_.active = false;
+  torch_ = autopilot_.out.light = autopilot_.out.sound = false;
+  walkState_ = 1;
+  pickCamera(true);
+  walkWorld_.map.clear();
+  scene.world = &walkWorld_;
+  walkWorld_.map.markAllDirty();
+  scene.estimated = nullptr;
+  scene.marks = nullptr;
+  scene.clearMeasure();
+  scene.all = RoomBox();
+  scene.pins = &pins_;
+  pins_.clear();
+  east_ = north_ = V3{};
+  tagKind_ = -1;
+  tagNote_.clear();
+  lostSince_ = 0;
+  nextWalkDepth_ = nextPins_ = nextNorth_ = 0;
+  return true;
+}
+
+void App::stopWalk() {
+  if (walkState_ != 1) return;
+  walk.finish();
+  walkState_ = 2;
+}
+
+void App::leaveWalk() {
+  walkState_ = 0;
+  pickCamera(false);
+  scene.world = &mapper.world;
+  mapper.world.map.markAllDirty();
+  walkWorld_.map.clear();
+  scene.pins = nullptr;
+  scene.clearMeasure();
+  scene.all = RoomBox();
+  east_ = north_ = V3{};
+  mapper.beginSession();  // the camera restarted: find our place again
+}
+
+bool App::grabShot(const ArCamera* camera, const M4& pose, CameraShot* s) {
+  ArImage* image = nullptr;
+  if (ArFrame_acquireCameraImage(session_, frame_, &image) != AR_SUCCESS) return false;
+  int32_t w = 0, h = 0, planes = 0, len[3] = {}, row[3] = {}, step[3] = {1, 1, 1};
+  const uint8_t* p[3] = {};
+  ArImage_getWidth(session_, image, &w);
+  ArImage_getHeight(session_, image, &h);
+  ArImage_getNumberOfPlanes(session_, image, &planes);
+  bool ok = planes == 3 && w >= 320 && h >= 240;
+  w = w / 2 * 2;
+  h = h / 2 * 2;
+  for (int i = 0; i < 3 && ok; i++) {
+    ArImage_getPlaneData(session_, image, i, &p[i], &len[i]);
+    ArImage_getPlaneRowStride(session_, image, i, &row[i]);
+    ArImage_getPlanePixelStride(session_, image, i, &step[i]);
+    int pw = i ? w / 2 : w, ph = i ? h / 2 : h;
+    ok = p[i] && len[i] >= (ph - 1) * row[i] + (pw - 1) * step[i] + 1;
+  }
+  if (ok) {
+    Yuv& y = s->picture;
+    y.width = w; y.height = h;
+    y.y.resize(size_t(w) * h);
+    y.u.resize(size_t(w / 2) * (h / 2));
+    y.v.resize(size_t(w / 2) * (h / 2));
+    for (int r = 0; r < h; r++) memcpy(&y.y[size_t(r) * w], p[0] + size_t(r) * row[0], size_t(w));
+    for (int r = 0; r < h / 2; r++)
+      for (int c = 0; c < w / 2; c++) {
+        y.u[size_t(r) * (w / 2) + c] = p[1][size_t(r) * row[1] + size_t(c) * step[1]];
+        y.v[size_t(r) * (w / 2) + c] = p[2][size_t(r) * row[2] + size_t(c) * step[2]];
+      }
+    ArCameraIntrinsics* k = nullptr;
+    ArCameraIntrinsics_create(session_, &k);
+    ArCamera_getImageIntrinsics(session_, camera, k);
+    int32_t iw = 0, ih = 0;
+    GrayImage& g = s->lens;
+    ArCameraIntrinsics_getFocalLength(session_, k, &g.fx, &g.fy);
+    ArCameraIntrinsics_getPrincipalPoint(session_, k, &g.cx, &g.cy);
+    ArCameraIntrinsics_getImageDimensions(session_, k, &iw, &ih);
+    ArCameraIntrinsics_destroy(k);
+    ok = iw > 0 && ih > 0;
+    if (ok) {
+      g.fx *= float(w) / iw; g.cx *= float(w) / iw; g.fy *= float(h) / ih; g.cy *= float(h) / ih;
+      g.width = w; g.height = h; g.stride = w;
+    }
+    s->pose = pose;
+  }
+  ArImage_release(image);
+  return ok;
+}
+
+void App::walkFrame(const ArCamera* camera, double now) {
+  ArPose* pose = nullptr;
+  M4 m;
+  ArPose_create(session_, nullptr, &pose);
+  ArCamera_getPose(session_, camera, pose);
+  ArPose_getMatrix(session_, pose, m.m);
+  ArPose_destroy(pose);
+  walk.onPose(m, now);
+  Survey& s = walk.survey;
+  if (s.newSegment) {  // old points no longer fit this view; they stay in the survey
+    s.newSegment = false;
+    walk.clearFar();
+    walkWorld_.map.clear();
+    east_ = north_ = V3{};
+  }
+  if (depthOk_ && now >= nextWalkDepth_) {
+    nextWalkDepth_ = now + (walk.heat() >= 2 ? 0.5 : 0.2);
+    readDepth(camera, now);
+  }
+  if (walk.wantsPicture(now - 0.6)) {  // no depth just now: far points work without it
+    CameraShot shot;
+    if (grabShot(camera, m, &shot)) walk.onPicture(std::move(shot), DepthFrame(), now);
+  }
+  walk.hidePeople(detector_);
+  if (now >= nextNorth_) { nextNorth_ = now + 0.5; if (length(east_) > 0.3f) s.north(normalize(east_)); }
+  for (V3 p : s.fresh) walkWorld_.map.addPoint(p, ReconMap::kMinHits);
+  s.fresh.clear();
+  if (scene.orbit && now - lastRoom_ > 4) { lastRoom_ = now; scene.all = walkWorld_.map.estimateRoom(); }
+
+  if (now >= nextPins_) {
+    nextPins_ = now + 0.5;
+    pins_.clear();
+    auto here = [&](int node, V3 q) {
+      return s.track.nodes[size_t(node)].segment == s.track.nodes.back().segment ? q : s.toSession(s.track.toEarth(node, q));
+    };
+    for (auto& t : s.tags) {
+      if (t.gone) continue;
+      std::string name;
+      for (const char* c = tagKey(t.kind); *c; c++) name += *c == '_' ? ' ' : char(toupper(*c));
+      if (t.kind == tWidth) { char b[24]; snprintf(b, sizeof b, "%.2fm", length(t.at2 - t.at)); name = b; }
+      pins_.push_back({here(t.node, t.at), here(t.node, t.at2), t.kind == tWidth, name, t.kind == tKnown ? 2 : 0});
+    }
+    const auto& n = s.track.nodes;
+    for (size_t i = n.size() > 400 ? n.size() - 400 : 1; i < n.size(); i++)
+      if (n[i].segment == n[i - 1].segment && n[i].segment == n.back().segment)
+        pins_.push_back({n[i - 1].at - V3{0, 1.3f, 0}, n[i].at - V3{0, 1.3f, 0}, true, "", 1});
+  }
+  std::string text = s.summary();
+  if (s.awaitingSecond()) text += "\nTap the other edge of the road";
+  else if (!tagNote_.empty()) text += "\n" + tagNote_;
+  if (walk.heat() >= 3) text += "\nPhone very hot: photos and far points paused. Take a break in the shade";
+  else if (walk.heat() >= 2) text += "\nPhone warm: working more slowly";
+  std::string d = scene.lastMeasure();
+  if (!d.empty()) text += "\n" + d;
+  setStatus(text);
+}
+
+void App::placeTag(float x, float y) {
+  V3 eye, dir, ground, seen;
+  if (!scene.ray(x, y, &eye, &dir)) return;
+  Survey& s = walk.survey;
+  float ge = 0;
+  bool onGround = s.hitGround(eye, dir, &ground, &ge), onPoint = walkWorld_.map.pick(eye, dir, &seen);
+  float r = onPoint ? length(seen - eye) : 0, pe = 0.03f + 0.0015f * r * r;
+  // Things on the road sit on the ground; signs, doors and lamps are where they were seen.
+  bool flat = tagKind_ == tBump || tagKind_ == tPothole || tagKind_ == tWidth || tagKind_ == tCrossing ||
+              tagKind_ == tJunction || tagKind_ == tDrain || tagKind_ == tSidewalk;
+  bool useGround = onGround && (!onPoint || (flat && length(ground - eye) < 12));
+  if (!useGround && !onPoint) { tagNote_ = "Nothing measured there: go closer or aim lower"; return; }
+  int i = s.tag(tagKind_, useGround ? ground : seen, useGround ? ge : pe, seconds());
+  nextPins_ = 0;
+  if (i < 0) return;
+  char t[80];
+  snprintf(t, sizeof t, "Tagged: %s, %.1f m away", tagKey(tagKind_), length((useGround ? ground : seen) - eye));
+  for (char* c = t; *c; c++) if (*c == '_') *c = ' ';
+  tagNote_ = t;
+  if (tagKind_ == tKnown) nameFor_ = -(i + 1);
+  else if (tagHasName(tagKind_)) nameFor_ = i + 1;
+}
+
+void App::nameTag(int i, const std::string& name) {
+  if (walk.active() && i >= 0 && size_t(i) < walk.survey.tags.size()) walk.survey.tags[size_t(i)].name = name;
+}
+void App::knownPoint(int i, LatLon at, bool hasHeight, bool use) {
+  if (walk.active()) walk.survey.knownPoint(i, at, hasHeight, use);
+}
+void App::gps(LatLon at, float h, float v, bool external, double age) {
+  if (walk.active()) walk.survey.gps(at, h, v, external, seconds() - age);
 }
 
 void App::setLight(bool on) {
@@ -472,6 +718,14 @@ void App::readDepth(const ArCamera* camera, double now) {
       ArPose_getMatrix(session_, pose, m.m);
       ArPose_destroy(pose);
       scene.centre = centreDistance(f);
+      if (walkState_ == 1) {
+        CameraShot shot;
+        if (walk.wantsPicture(now) && grabShot(camera, m, &shot)) walk.onPicture(std::move(shot), f, now);
+        walk.onDepth(f, m);
+        ArImage_release(conf);
+        ArImage_release(depth);
+        return;
+      }
       int usable = 0, looked = 0;
       for (int v = 0; v < f.height; v += 4)
         for (int u = 0; u < f.width; u += 4, looked++)

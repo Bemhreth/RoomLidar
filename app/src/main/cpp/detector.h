@@ -18,17 +18,19 @@ struct ColourImage {
 constexpr int kModelSize = 320;
 // Scales the picture to the model's input, turned so that up is up.
 // (ux, uy) is the picture direction that points up in the real world.
-void prepareInput(const ColourImage& c, float ux, float uy, std::vector<uint8_t>* rgb);
+// from and to cut a horizontal strip out of the upright picture, 0 = top, 1 = bottom.
+void prepareInput(const ColourImage& c, float ux, float uy, std::vector<uint8_t>* rgb, float from = 0, float to = 1);
 // Converts a model box (ymin, xmin, ymax, xmax, 0..1) back to camera pixels.
-void boxToCamera(const float b[4], int w, int h, float ux, float uy, Detection* d);
+void boxToCamera(const float b[4], int w, int h, float ux, float uy, Detection* d, float from = 0, float to = 1);
 
 class Detector {
  public:
   ~Detector();
   bool load(const void* data, size_t size);
+  bool loaded() const { return loaded_; }
   bool ready() const { return loaded_ && !busy_; }
   // Copies the picture and starts working on it.
-  void submit(const ColourImage& c, const GrayImage& camera, const M4& pose);
+  void submit(const ColourImage& c, const GrayImage& camera, const M4& pose, float from = 0, float to = 1);
   // Returns true once per finished picture.
   bool poll(std::vector<Detection>* found, GrayImage* camera, M4* pose);
 
@@ -45,5 +47,5 @@ class Detector {
   std::vector<Detection> found_;
   GrayImage camera_;
   M4 pose_{};
-  float ux_ = 0, uy_ = -1;
+  float ux_ = 0, uy_ = -1, from_ = 0, to_ = 1;
 };

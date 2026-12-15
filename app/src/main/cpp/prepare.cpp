@@ -7,14 +7,14 @@ static void snap(float* ux, float* uy) {
   else { *uy = *uy > 0 ? 1 : -1; *ux = 0; }
 }
 
-void prepareInput(const ColourImage& c, float ux, float uy, std::vector<uint8_t>* rgb) {
+void prepareInput(const ColourImage& c, float ux, float uy, std::vector<uint8_t>* rgb, float from, float to) {
   snap(&ux, &uy);
   const int n = kModelSize;
   rgb->resize(size_t(n) * n * 3);
   float across = ux == 0 ? c.width : c.height, down = ux == 0 ? c.height : c.width;
   for (int j = 0; j < n; j++)
     for (int i = 0; i < n; i++) {
-      float a = ((i + 0.5f) / n - 0.5f) * across, b = ((j + 0.5f) / n - 0.5f) * down;
+      float a = ((i + 0.5f) / n - 0.5f) * across, b = (from + (to - from) * (j + 0.5f) / n - 0.5f) * down;
       int x = int(c.width * 0.5f - uy * a - ux * b), y = int(c.height * 0.5f + ux * a - uy * b);
       x = std::min(c.width - 2, std::max(0, x));
       y = std::min(c.height - 2, std::max(0, y));
@@ -30,11 +30,11 @@ void prepareInput(const ColourImage& c, float ux, float uy, std::vector<uint8_t>
     }
 }
 
-void boxToCamera(const float q[4], int w, int h, float ux, float uy, Detection* d) {
+void boxToCamera(const float q[4], int w, int h, float ux, float uy, Detection* d, float from, float to) {
   snap(&ux, &uy);
   float across = ux == 0 ? w : h, down = ux == 0 ? h : w;
   auto at = [&](float i, float j, float* x, float* y) {
-    float a = (i - 0.5f) * across, b = (j - 0.5f) * down;
+    float a = (i - 0.5f) * across, b = (from + (to - from) * j - 0.5f) * down;
     *x = w * 0.5f - uy * a - ux * b;
     *y = h * 0.5f + ux * a - uy * b;
   };

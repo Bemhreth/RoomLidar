@@ -51,12 +51,14 @@ Detector::~Detector() {
   if (model_) TfLiteModelDelete(model_);
 }
 
-void Detector::submit(const ColourImage& c, const GrayImage& camera, const M4& pose) {
+void Detector::submit(const ColourImage& c, const GrayImage& camera, const M4& pose, float from, float to) {
   if (!ready()) return;
   ux_ = pose.m[1];
   uy_ = -pose.m[5];
   if (ux_ * ux_ + uy_ * uy_ < 0.1f) return;  // looking straight up or down
-  prepareInput(c, ux_, uy_, &input_);
+  from_ = from;
+  to_ = to;
+  prepareInput(c, ux_, uy_, &input_, from, to);
   camera_ = camera;
   camera_.px = nullptr;
   pose_ = pose;
@@ -91,12 +93,13 @@ void Detector::run() {
       auto* scores = static_cast<const float*>(TfLiteTensorData(t[2]));
       int n = int(TfLiteTensorByteSize(t[2]) / 4);
       for (int i = 0; i < n; i++) {
-        if (scores[i] < 0.45f) continue;
         Detection d{};
         d.label = labelFromCoco(int(classes[i]));
+        // People and number plates are hidden in photos: better one too many.
+        if (scores[i] < (d.label >= lPerson ? 0.25f : 0.45f)) continue;
         d.score = scores[i];
         if (d.label == lNone) continue;
-        boxToCamera(boxes + 4 * i, camera_.width, camera_.height, ux_, uy_, &d);
+        boxToCamera(boxes + 4 * i, camera_.width, camera_.height, ux_, uy_, &d, from_, to_);
         found_.push_back(d);
       }
     }

@@ -12,6 +12,8 @@ class Scene {
   const std::vector<V3>* estimated = nullptr;  // filled-in plain surfaces
   int estimatedVersion = 0;
   const std::vector<V3>* marks = nullptr;      // corners being marked
+  struct Pin { V3 a, b; bool line; std::string text; int tint; };  // tint: 0 orange, 1 green, 2 cyan
+  const std::vector<Pin>* pins = nullptr;
   RoomBox all;                // box around the whole map
   bool orbit = false;         // false: through the camera, true: free 3D viewer
   bool showCamera = true;     // camera picture behind the points

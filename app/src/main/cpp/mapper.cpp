@@ -674,7 +674,7 @@ void Mapper::onDetections(const std::vector<Detection>& found, const GrayImage& 
     i.seen++;
     const Detection* best = nullptr;
     for (auto& d : found)
-      if (iou(b, d) > 0.4f && (!best || d.score > best->score)) best = &d;
+      if (d.label < lPerson && iou(b, d) > 0.4f && (!best || d.score > best->score)) best = &d;
     if (best) i.votes[best->label] += best->score;
   }
   for (auto& o : world.surf.openings) {  // a dark screen can look like an opening

@@ -2,9 +2,9 @@
 #pragma once
 #include "places.h"
 
-enum Label { lNone, lTable, lChair, lSofa, lBed, lCupboard, lTv, lFridge, lToilet, lPlant, lSink, lOven, kLabels };
+enum Label { lNone, lTable, lChair, lSofa, lBed, lCupboard, lTv, lFridge, lToilet, lPlant, lSink, lOven, lPerson, lVehicle, kLabels };
 const char* labelName(int label);
-int labelFromCoco(int cocoClass);  // lNone if it is not furniture-like
+int labelFromCoco(int cocoClass);  // lNone if it is of no interest here
 
 struct Detection { int label; float score; float x0, y0, x1, y1; };  // box in camera pixels
 

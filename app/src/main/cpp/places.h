@@ -12,7 +12,7 @@ struct GrayImage {
 
 // A corner in the camera picture with its 3D position and a 256-bit description.
 struct Feature { V3 p; uint64_t d[4]; };
-std::vector<Feature> findFeatures(const GrayImage& g, const DepthFrame& depth, const M4& pose);
+std::vector<Feature> findFeatures(const GrayImage& g, const DepthFrame& depth, const M4& pose, float farthest = 5);
 
 // A remembered view: where it was taken and what was seen there.
 struct Keyframe {

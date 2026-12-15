@@ -26,6 +26,7 @@ import android.view.GestureDetector;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
+import android.view.View;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.EditText;
@@ -39,8 +40,8 @@ import javax.microedition.khronos.egl.EGLConfig;
 import javax.microedition.khronos.opengles.GL10;
 
 /** Thin shell: permissions, buttons and touch. Everything else happens in C++. */
-public class MainActivity extends Activity implements GLSurfaceView.Renderer {
-    private static final int ASK_START = 1, ASK_MIC = 2, PICK_FILE = 3, ASK_PLACE = 4;
+public class MainActivity extends Activity implements GLSurfaceView.Renderer, WalkTools.Host {
+    private static final int ASK_START = 1, ASK_MIC = 2, PICK_FILE = 3, ASK_PLACE = 4, ASK_WALK = 5;
     private static final int SCAN = 0, VIEW = 1, CAMERA = 2, COLOUR = 3, LIGHT = 4, UNDO = 5, FORGET_HERE = 6,
             FORGET_ALL = 7, AUTO = 8, SOUND = 9, MARK = 10;
 
@@ -48,6 +49,8 @@ public class MainActivity extends Activity implements GLSurfaceView.Renderer {
     private GLSurfaceView gl;
     private TextView status;
     private Button scan, view, auto;
+    private LinearLayout roomBar;
+    private WalkTools walk;
     private SensorManager sensors;
     private float declination;
     private long lastCompass;
@@ -58,6 +61,8 @@ public class MainActivity extends Activity implements GLSurfaceView.Renderer {
             status.setText(Native.status());
             int q = Native.question();
             if (q != 0 && !asking) ask(q);
+            walk.poll();
+            roomBar.setVisibility(Native.walkState() == 0 ? View.VISIBLE : View.GONE);
             handler.postDelayed(this, 200);
         }
     };
@@ -104,11 +109,23 @@ public class MainActivity extends Activity implements GLSurfaceView.Renderer {
         button(c, "Name room", this::nameRoom);
         button(c, "Mark", () -> send(MARK));
         button(c, "Forget", this::forget);
+        LinearLayout d = row(bar);
+        button(d, "Walk outside", () -> walk.start());
+        button(d, "My walks", () -> walk.list());
+        roomBar = bar;
         root.addView(bar, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
+        walk = new WalkTools(this, this);
+        LinearLayout e = new LinearLayout(this);
+        e.setOrientation(LinearLayout.VERTICAL);
+        walk.fill(row(e), row(e));
+        e.setVisibility(View.GONE);
+        walk.bar = e;
+        root.addView(e, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
         // Keep the text and buttons clear of the system bars.
         root.setOnApplyWindowInsetsListener((v, in) -> {
             status.setPadding(pad, pad + in.getSystemWindowInsetTop(), pad, pad);
             bar.setPadding(0, 0, 0, in.getSystemWindowInsetBottom());
+            e.setPadding(0, 0, 0, in.getSystemWindowInsetBottom());
             return in;
         });
         setContentView(root);
@@ -185,7 +202,7 @@ public class MainActivity extends Activity implements GLSurfaceView.Renderer {
         parent.addView(r, new LinearLayout.LayoutParams(-1, -2));
         return r;
     }
-    private Button button(LinearLayout row, String text, Runnable action) {
+    @Override public Button button(LinearLayout row, String text, Runnable action) {
         Button b = new Button(this);
         b.setText(text);
         b.setAllCaps(false);
@@ -230,6 +247,15 @@ public class MainActivity extends Activity implements GLSurfaceView.Renderer {
         autoOn = on;
         auto.setText(on ? "Auto: on" : "Auto: off");
     }
+    @Override public void queue(Runnable r) { gl.queueEvent(r); }
+    @Override public void toggleView() { view.performClick(); }
+    @Override public boolean preciseLocation() {
+        if (allowed(Manifest.permission.ACCESS_FINE_LOCATION)) return true;
+        requestPermissions(new String[] {Manifest.permission.ACCESS_FINE_LOCATION,
+                Manifest.permission.ACCESS_COARSE_LOCATION}, ASK_WALK);
+        return false;
+    }
+
     private boolean allowed(String permission) {
         return checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED;
     }
@@ -267,6 +293,7 @@ public class MainActivity extends Activity implements GLSurfaceView.Renderer {
                 .putExtra(Intent.EXTRA_TITLE, "room.ply"), PICK_FILE);
     }
     @Override protected void onActivityResult(int request, int result, Intent data) {
+        if (walk.onResult(request, result, data)) return;
         if (request != PICK_FILE || result != RESULT_OK || data == null) return;
         final Uri uri = data.getData();
         gl.queueEvent(() -> {
@@ -307,6 +334,7 @@ public class MainActivity extends Activity implements GLSurfaceView.Renderer {
             running = true;
             gl.onResume();
             findPlace();
+            walk.resume();
             Sensor s = sensors.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR);
             if (s != null) sensors.registerListener(compass, s, SensorManager.SENSOR_DELAY_UI);
         }
@@ -316,12 +344,15 @@ public class MainActivity extends Activity implements GLSurfaceView.Renderer {
         super.onPause();
         handler.removeCallbacks(poll);
         sensors.unregisterListener(compass);
+        walk.pause();
         gl.onPause();  // stops the GL thread first, so C++ is never used from two threads
         if (running) Native.pause();
         running = false;
     }
     @Override public void onRequestPermissionsResult(int request, String[] names, int[] results) {
         boolean ok = results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED;
+        if (request == ASK_WALK && !ok) Toast.makeText(this,
+                "Walking mode needs precise location to place things on the map", Toast.LENGTH_LONG).show();
         if (request == ASK_MIC && ok) toggleSound();  // after the others, onResume runs by itself
     }
 

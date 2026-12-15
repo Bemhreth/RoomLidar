@@ -49,7 +49,7 @@ std::vector<std::pair<int, int>> pairUp(const std::vector<Feature>& q, const Key
 }
 }  // namespace
 
-std::vector<Feature> findFeatures(const GrayImage& g, const DepthFrame& depth, const M4& pose) {
+std::vector<Feature> findFeatures(const GrayImage& g, const DepthFrame& depth, const M4& pose, float farthest) {
   static const Pattern pattern;
   std::vector<Feature> out;
   const int W = g.width, H = g.height;
@@ -121,7 +121,7 @@ std::vector<Feature> findFeatures(const GrayImage& g, const DepthFrame& depth, c
       int X = c.x * 2, Y = c.y * 2;
       float rx = (X + 0.5f - g.cx) / g.fx, ry = (Y + 0.5f - g.cy) / g.fy;
       float z = depthAt(depth, rx, ry);
-      if (z < 0.3f || z > 5) continue;
+      if (z < 0.3f || z > farthest) continue;
       // A patch covers about 30 cm of the real surface, whatever the distance.
       float r = std::min(60.f, std::max(10.f, g.fx * 0.15f / z));
       int soft = std::max(1, int(r / 9));

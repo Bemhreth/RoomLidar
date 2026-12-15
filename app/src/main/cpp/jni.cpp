@@ -40,3 +40,21 @@ JNI(jboolean, loadModel)(JNIEnv* e, jclass, jbyteArray data) {
   if (p) e->ReleaseByteArrayElements(data, p, JNI_ABORT);
   return ok;
 }
+
+// Walking mode
+JNI(jboolean, startWalk)(JNIEnv* e, jclass, jstring folder, jdouble unixTime) { return app().startWalk(text(e, folder), unixTime); }
+JNI(void, stopWalk)(JNIEnv*, jclass) { app().stopWalk(); }
+JNI(jint, walkState)(JNIEnv*, jclass) { return app().walkState(); }
+JNI(jint, nameFor)(JNIEnv*, jclass) { return app().nameFor(); }
+JNI(void, gps)(JNIEnv*, jclass, jdouble lat, jdouble lon, jdouble alt, jfloat h, jfloat v, jboolean external, jdouble age) {
+  app().gps({lat, lon, alt}, h, v, external, age);
+}
+JNI(void, tagKind)(JNIEnv*, jclass, jint kind) { app().setTagKind(kind); }
+JNI(void, surface)(JNIEnv*, jclass, jint kind) { app().setSurface(kind); }
+JNI(void, undoTag)(JNIEnv*, jclass) { app().undoTag(); }
+JNI(void, photoNow)(JNIEnv*, jclass) { app().photoNow(); }
+JNI(void, nameTag)(JNIEnv* e, jclass, jint i, jstring name) { app().nameTag(i, text(e, name)); }
+JNI(void, knownPoint)(JNIEnv*, jclass, jint i, jdouble lat, jdouble lon, jdouble alt, jboolean hasHeight, jboolean use) {
+  app().knownPoint(i, {lat, lon, alt}, hasHeight, use);
+}
+JNI(void, heat)(JNIEnv*, jclass, jint level) { app().setHeat(level); }

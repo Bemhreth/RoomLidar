@@ -167,7 +167,7 @@ void Scene::orbitCamera(M4* view, M4* proj) {
     add(eye_ + V3{2, 1.5f, 2});
   }
   V3 target = (lo + hi) * 0.5f;
-  float size = std::min(80.f, std::max(2.f, length(hi - lo)));
+  float size = std::min(1500.f, std::max(2.f, length(hi - lo)));
   float aspect = float(w_) / h_;
   float fov = 0.9f, dist = size * 0.62f / std::tan(fov / 2) / std::min(1.f, aspect * 1.2f) * zoom_;
   V3 eye = target + V3{std::cos(pitch_) * std::sin(yaw_), std::sin(pitch_),
@@ -265,6 +265,15 @@ void Scene::draw(const M4& view, const M4& proj, const float* uv) {
       label3(top, t, kOrange);
     }
   }
+  if (pins)
+    for (auto& p : *pins) {
+      const float* c = p.tint == 1 ? kGreen : p.tint == 2 ? kCyan : kOrange;
+      if (p.line) line3(p.a, p.b, 4, c);
+      float x, y;
+      if (p.text.empty()) continue;
+      if (project(p.a, &x, &y)) { line2(x - 9, y - 9, x + 9, y + 9, 4, c); line2(x - 9, y + 9, x + 9, y - 9, 4, c); }
+      label3((p.a + p.b) * 0.5f + V3{0, 0.15f, 0}, p.text.c_str(), c);
+    }
   if (marks)
     for (size_t i = 0; i < marks->size(); i++) {
       float x, y;
