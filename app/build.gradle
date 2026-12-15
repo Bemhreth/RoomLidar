@@ -1,0 +1,52 @@
+apply plugin: 'com.android.application'
+
+// ARCore's C library sits inside its .aar; unpack it before the C++ build (same method
+// as Google's hello_ar_c sample).
+def arcoreLibs = "${buildDir}/arcore-native"
+configurations { natives }
+
+android {
+    namespace "com.roomlidar.app"
+    compileSdkVersion 37
+    defaultConfig {
+        applicationId "com.roomlidar.app"
+        minSdkVersion 28
+        targetSdkVersion 37
+        versionCode 1
+        versionName "1.0"
+        externalNativeBuild {
+            cmake { arguments "-DANDROID_STL=c++_static", "-DARCORE_LIBPATH=${arcoreLibs}/jni" }
+        }
+        ndk { abiFilters "arm64-v8a", "armeabi-v7a" }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    externalNativeBuild {
+        cmake { path "src/main/cpp/CMakeLists.txt" }
+    }
+}
+
+dependencies {
+    implementation 'com.google.ar:core:1.58.0'
+    natives 'com.google.ar:core:1.58.0'
+}
+
+task extractNativeLibraries() {
+    outputs.upToDateWhen { false }
+    doFirst {
+        configurations.natives.files.each { f ->
+            copy {
+                from zipTree(f)
+                into arcoreLibs
+                include "jni/**/*"
+            }
+        }
+    }
+}
+tasks.whenTaskAdded { task ->
+    if ((task.name.contains("external") || task.name.contains("CMake")) && !task.name.contains("Clean")) {
+        task.dependsOn(extractNativeLibraries)
+    }
+}

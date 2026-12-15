@@ -1,0 +1,209 @@
+package com.roomlidar.app;
+
+import android.Manifest;
+import android.app.Activity;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.graphics.Color;
+import android.net.Uri;
+import android.opengl.GLSurfaceView;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.ParcelFileDescriptor;
+import android.view.GestureDetector;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.ScaleGestureDetector;
+import android.view.WindowManager;
+import android.widget.Button;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import android.widget.Toast;
+import javax.microedition.khronos.egl.EGLConfig;
+import javax.microedition.khronos.opengles.GL10;
+
+/** Thin shell: permissions, buttons and touch. Everything else happens in C++. */
+public class MainActivity extends Activity implements GLSurfaceView.Renderer {
+    private static final int ASK_CAMERA = 1, ASK_MIC = 2, PICK_FILE = 3;
+    private static final int SCAN = 0, VIEW = 1, CAMERA = 2, COLOUR = 3, LIGHT = 4, UNDO = 5, CLEAR = 6;
+
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private GLSurfaceView gl;
+    private TextView status;
+    private Button scan, view, sound;
+    private boolean scanning = true, orbit, soundOn, running, askedCamera;
+
+    private final Runnable poll = new Runnable() {
+        @Override public void run() {
+            status.setText(Native.status());
+            handler.postDelayed(this, 200);
+        }
+    };
+
+    @Override protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        gl = new GLSurfaceView(this);
+        gl.setEGLContextClientVersion(3);
+        gl.setEGLConfigChooser(8, 8, 8, 8, 24, 0);
+        gl.setPreserveEGLContextOnPause(true);
+        gl.setRenderer(this);
+
+        final FrameLayout root = new FrameLayout(this);
+        root.addView(gl);
+        status = new TextView(this);
+        status.setTextColor(Color.WHITE);
+        status.setTextSize(15);
+        status.setBackgroundColor(0x99000000);
+        int pad = dp(12);
+        status.setPadding(pad, pad, pad, pad);
+        root.addView(status, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
+
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout a = row(bar), b = row(bar), c = row(bar);
+        scan = button(a, "Pause", () -> {
+            scanning = !scanning;
+            scan.setText(scanning ? "Pause" : "Scan");
+            send(SCAN);
+        });
+        view = button(a, "3D view", () -> {
+            orbit = !orbit;
+            view.setText(orbit ? "Live" : "3D view");
+            send(VIEW);
+        });
+        sound = button(a, "Sound", this::toggleSound);
+        button(b, "Light", () -> send(LIGHT));
+        button(b, "Colour", () -> send(COLOUR));
+        button(b, "Picture", () -> send(CAMERA));
+        button(c, "Undo", () -> send(UNDO));
+        button(c, "Clear", () -> send(CLEAR));
+        button(c, "Save", this::pickFile);
+        root.addView(bar, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
+        // Keep the text and buttons clear of the system bars.
+        root.setOnApplyWindowInsetsListener((v, in) -> {
+            status.setPadding(pad, pad + in.getSystemWindowInsetTop(), pad, pad);
+            bar.setPadding(0, 0, 0, in.getSystemWindowInsetBottom());
+            return in;
+        });
+        setContentView(root);
+        setUpTouch();
+    }
+
+    private int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
+    private void send(int id) { gl.queueEvent(() -> Native.command(id)); }
+
+    private LinearLayout row(LinearLayout parent) {
+        LinearLayout r = new LinearLayout(this);
+        parent.addView(r, new LinearLayout.LayoutParams(-1, -2));
+        return r;
+    }
+    private Button button(LinearLayout row, String text, Runnable action) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setAllCaps(false);
+        b.setAlpha(0.85f);
+        b.setOnClickListener(v -> action.run());
+        row.addView(b, new LinearLayout.LayoutParams(0, dp(48), 1));
+        return b;
+    }
+
+    private void setUpTouch() {
+        final ScaleGestureDetector pinch = new ScaleGestureDetector(this,
+                new ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            @Override public boolean onScale(ScaleGestureDetector d) {
+                final float f = d.getScaleFactor();
+                if (orbit) gl.queueEvent(() -> Native.zoom(f));
+                return true;
+            }
+        });
+        final GestureDetector touch = new GestureDetector(this,
+                new GestureDetector.SimpleOnGestureListener() {
+            @Override public boolean onDown(MotionEvent e) { return true; }
+            @Override public boolean onSingleTapUp(MotionEvent e) {
+                final float x = e.getX(), y = e.getY();
+                gl.queueEvent(() -> Native.tap(x, y));
+                return true;
+            }
+            @Override public boolean onScroll(MotionEvent a, MotionEvent b, float dx, float dy) {
+                if (orbit && b.getPointerCount() == 1) gl.queueEvent(() -> Native.drag(-dx, -dy));
+                return true;
+            }
+        });
+        gl.setOnTouchListener((v, e) -> {
+            pinch.onTouchEvent(e);
+            touch.onTouchEvent(e);
+            return true;
+        });
+    }
+
+    private void toggleSound() {
+        if (!soundOn && checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[] {Manifest.permission.RECORD_AUDIO}, ASK_MIC);
+            return;
+        }
+        soundOn = !soundOn;
+        sound.setText(soundOn ? "Sound off" : "Sound");
+        final boolean on = soundOn;
+        gl.queueEvent(() -> Native.setSound(on));
+    }
+
+    private void pickFile() {
+        startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("application/octet-stream")
+                .putExtra(Intent.EXTRA_TITLE, "room.ply"), PICK_FILE);
+    }
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        if (request != PICK_FILE || result != RESULT_OK || data == null) return;
+        final Uri uri = data.getData();
+        gl.queueEvent(() -> {
+            boolean ok = false;
+            try {
+                ParcelFileDescriptor fd = getContentResolver().openFileDescriptor(uri, "w");
+                ok = fd != null && Native.save(fd.detachFd());  // C++ closes it
+            } catch (Exception ignored) { }
+            final String msg = ok ? "Scan saved" : "Could not save the scan";
+            runOnUiThread(() -> Toast.makeText(this, msg, Toast.LENGTH_LONG).show());
+        });
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            if (!askedCamera) {
+                askedCamera = true;
+                requestPermissions(new String[] {Manifest.permission.CAMERA}, ASK_CAMERA);
+            } else {
+                status.setText("Camera access is needed. Allow it in Settings > Apps > Room Lidar.");
+            }
+            return;
+        }
+        int r = Native.resume(getApplicationContext(), this);
+        if (r == Native.READY) {
+            running = true;
+            gl.onResume();
+        }
+        if (r != Native.INSTALLING) handler.post(poll);
+    }
+    @Override protected void onPause() {
+        super.onPause();
+        handler.removeCallbacks(poll);
+        gl.onPause();  // stops the GL thread first, so C++ is never used from two threads
+        if (running) Native.pause();
+        running = false;
+    }
+    @Override public void onRequestPermissionsResult(int request, String[] names, int[] results) {
+        boolean ok = results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED;
+        if (request == ASK_MIC && ok) toggleSound();  // camera: onResume runs again by itself
+    }
+
+    @Override public void onSurfaceCreated(GL10 unused, EGLConfig config) { Native.surfaceCreated(); }
+    @Override public void onSurfaceChanged(GL10 unused, int w, int h) {
+        Native.surfaceChanged(getWindowManager().getDefaultDisplay().getRotation(), w, h);
+    }
+    @Override public void onDrawFrame(GL10 unused) { Native.drawFrame(); }
+}

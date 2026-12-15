@@ -1,0 +1,26 @@
+package com.roomlidar.app;
+
+import android.app.Activity;
+import android.content.Context;
+
+/** Entry points of the C++ code in jni.cpp. */
+final class Native {
+    static { System.loadLibrary("roomlidar"); }
+
+    static final int READY = 0, INSTALLING = 1, FAILED = 2;
+
+    static native int resume(Context context, Activity activity);
+    static native void pause();
+    static native void surfaceCreated();
+    static native void surfaceChanged(int rotation, int width, int height);
+    static native void drawFrame();
+    static native void command(int id);
+    static native void setSound(boolean on);
+    static native void tap(float x, float y);
+    static native void drag(float dx, float dy);
+    static native void zoom(float factor);
+    static native boolean save(int fd);
+    static native String status();
+
+    private Native() {}
+}

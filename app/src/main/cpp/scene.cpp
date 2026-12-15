@@ -1,0 +1,366 @@
+#include "scene.h"
+#include <GLES2/gl2ext.h>
+#include <algorithm>
+#include <cstddef>
+#include "log.h"
+
+namespace {
+const char* kCamVs = R"(#version 300 es
+layout(location=0) in vec2 aUv;
+out vec2 vUv;
+void main() {
+  vec2 p = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1)) * 2.0 - 1.0;
+  gl_Position = vec4(p, 0.0, 1.0);
+  vUv = aUv;
+})";
+const char* kCamFs = R"(#version 300 es
+#extension GL_OES_EGL_image_external_essl3 : require
+precision mediump float;
+uniform samplerExternalOES uTex;
+in vec2 vUv;
+out vec4 o;
+void main() { o = vec4(texture(uTex, vUv).rgb * 0.55, 1.0); }  // dimmed so points stand out
+)";
+const char* kPtsVs = R"(#version 300 es
+layout(location=0) in vec4 aPoint;  // xyz + number of sightings
+uniform mat4 uViewProj;
+uniform vec3 uEye;
+uniform vec4 uRange;   // min height, max height, hide above, colour mode
+uniform vec2 uSize;    // voxel size in pixels at 1 m, minimum sightings
+out vec3 vCol;
+vec3 rainbow(float t) {  // red (0) -> yellow -> green -> blue (1)
+  float h = clamp(t, 0.0, 1.0) * 4.0;
+  return clamp(vec3(abs(h - 3.5) - 1.5, 2.0 - abs(h - 2.0), h - 2.0), 0.0, 1.0);
+}
+void main() {
+  float d = distance(aPoint.xyz, uEye);
+  if (aPoint.w < uSize.y || aPoint.y > uRange.z) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);  // outside the screen
+    gl_PointSize = 1.0;
+    vCol = vec3(0.0);
+    return;
+  }
+  gl_Position = uViewProj * vec4(aPoint.xyz, 1.0);
+  gl_PointSize = clamp(uSize.x / max(gl_Position.w, 0.05), 1.5, 24.0);
+  float t = uRange.w > 0.5
+      ? 1.0 - (aPoint.y - uRange.x) / max(uRange.y - uRange.x, 0.05)
+      : d / 5.0;
+  vCol = rainbow(t);
+})";
+const char* kPtsFs = R"(#version 300 es
+precision mediump float;
+in vec3 vCol;
+out vec4 o;
+void main() {
+  vec2 p = gl_PointCoord * 2.0 - 1.0;
+  if (dot(p, p) > 1.0) discard;
+  o = vec4(vCol, 1.0);
+})";
+const char* k2dVs = R"(#version 300 es
+layout(location=0) in vec2 aPos;
+layout(location=1) in vec4 aCol;
+uniform vec2 uScreen;
+out vec4 vCol;
+void main() {
+  gl_Position = vec4(aPos.x / uScreen.x * 2.0 - 1.0, 1.0 - aPos.y / uScreen.y * 2.0, 0.0, 1.0);
+  vCol = aCol;
+})";
+const char* k2dFs = R"(#version 300 es
+precision mediump float;
+in vec4 vCol;
+out vec4 o;
+void main() { o = vCol; }
+)";
+
+GLuint compile(GLenum type, const char* src) {
+  GLuint s = glCreateShader(type);
+  glShaderSource(s, 1, &src, nullptr);
+  glCompileShader(s);
+  GLint ok = 0;
+  glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
+  if (!ok) {
+    char log[1024] = "";
+    glGetShaderInfoLog(s, sizeof log, nullptr, log);
+    LOGE("shader: %s", log);
+    glDeleteShader(s);
+    return 0;
+  }
+  return s;
+}
+GLuint program(const char* vs, const char* fs) {
+  GLuint a = compile(GL_VERTEX_SHADER, vs), b = compile(GL_FRAGMENT_SHADER, fs);
+  if (!a || !b) return 0;
+  GLuint p = glCreateProgram();
+  glAttachShader(p, a);
+  glAttachShader(p, b);
+  glLinkProgram(p);
+  glDeleteShader(a);
+  glDeleteShader(b);
+  GLint ok = 0;
+  glGetProgramiv(p, GL_LINK_STATUS, &ok);
+  if (!ok) { LOGE("program link failed"); return 0; }
+  return p;
+}
+
+const float kWhite[4] = {1, 1, 1, 1}, kCyan[4] = {0.3f, 0.95f, 1, 1};
+const float kYellow[4] = {1, 0.85f, 0.2f, 1}, kDark[4] = {0, 0, 0, 0.65f};
+
+// Seven-segment digits: bits are top, upper-left, upper-right, middle, lower-left,
+// lower-right, bottom.
+const uint8_t kDigit[10] = {0b1110111, 0b0100100, 0b1011101, 0b1101101, 0b0101110,
+                            0b1101011, 0b1111011, 0b0100101, 0b1111111, 0b1101111};
+const float kSeg[7][4] = {{0, 0, 1, 0},   {0, 0, 0, .5f}, {1, 0, 1, .5f}, {0, .5f, 1, .5f},
+                          {0, .5f, 0, 1}, {1, .5f, 1, 1}, {0, 1, 1, 1}};
+}  // namespace
+
+bool Scene::initGl() {
+  progCam_ = program(kCamVs, kCamFs);
+  progPts_ = program(kPtsVs, kPtsFs);
+  prog2d_ = program(k2dVs, k2dFs);
+
+  glGenTextures(1, &camTex_);
+  glBindTexture(GL_TEXTURE_EXTERNAL_OES, camTex_);
+  glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+  glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+  glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+  glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+
+  glGenVertexArrays(1, &ptsVao_);
+  glGenBuffers(1, &ptsVbo_);
+  glBindVertexArray(ptsVao_);
+  glBindBuffer(GL_ARRAY_BUFFER, ptsVbo_);
+  glBufferData(GL_ARRAY_BUFFER, ReconMap::kMaxPoints * sizeof(MapPoint), nullptr, GL_DYNAMIC_DRAW);
+  glEnableVertexAttribArray(0);
+  glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, sizeof(MapPoint), nullptr);
+  map.markAllDirty();
+
+  glGenVertexArrays(1, &dynVao_);
+  glGenBuffers(1, &dynVbo_);
+  return progCam_ && progPts_ && prog2d_;
+}
+
+void Scene::orbitCamera(M4* view, M4* proj) const {
+  V3 target = room.valid ? room.centre : V3{0, 0, 0};
+  float size = room.valid ? length(room.corner[7] - room.corner[0]) : 4;
+  float aspect = float(w_) / h_;
+  float fov = 0.9f, dist = size * 0.62f / std::tan(fov / 2) / std::min(1.f, aspect) * zoom_;
+  V3 eye = target + V3{std::cos(pitch_) * std::sin(yaw_), std::sin(pitch_),
+                       std::cos(pitch_) * std::cos(yaw_)} * dist;
+  *view = rigidInverse(cameraPose(eye, target, {0, 1, 0}));
+  *proj = perspective(fov, aspect, 0.05f, 100);
+}
+
+void Scene::draw(const M4& view, const M4& proj, const float* uv) {
+  view_ = view;
+  proj_ = proj;
+  if (orbit) orbitCamera(&view_, &proj_);
+  viewProj_ = mul(proj_, view_);
+  M4 pose = rigidInverse(view_);
+  eye_ = {pose.m[12], pose.m[13], pose.m[14]};
+
+  glDepthMask(GL_TRUE);
+  glClearColor(0.02f, 0.02f, 0.04f, 1);
+  glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+
+  if (!orbit && showCamera && uv) {
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_BLEND);
+    glUseProgram(progCam_);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_EXTERNAL_OES, camTex_);
+    glUniform1i(glGetUniformLocation(progCam_, "uTex"), 0);
+    glBindVertexArray(dynVao_);
+    glBindBuffer(GL_ARRAY_BUFFER, dynVbo_);
+    glBufferData(GL_ARRAY_BUFFER, 8 * sizeof(float), uv, GL_STREAM_DRAW);
+    glEnableVertexAttribArray(0);
+    glDisableVertexAttribArray(1);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, nullptr);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+  }
+  drawPoints();
+
+  char t[32];
+  if (orbit && room.valid) {
+    static const int edge[12][2] = {{0, 1}, {2, 3}, {4, 5}, {6, 7}, {0, 2}, {1, 3},
+                                    {4, 6}, {5, 7}, {0, 4}, {1, 5}, {2, 6}, {3, 7}};
+    const V3* c = room.corner;
+    for (auto& e : edge) line3(c[e[0]], c[e[1]], 2, kWhite);
+    snprintf(t, sizeof t, "%.2fm", room.length * scale);
+    label3((c[0] + c[1]) * 0.5f, t, kWhite);
+    snprintf(t, sizeof t, "%.2fm", room.height * scale);
+    label3((c[0] + c[2]) * 0.5f, t, kWhite);
+    snprintf(t, sizeof t, "%.2fm", room.width * scale);
+    label3((c[0] + c[4]) * 0.5f, t, kWhite);
+  }
+  float r = std::max(8.f, std::min(w_, h_) * 0.014f);
+  for (size_t i = 0; i < measure_.size(); i++) {
+    float x, y;
+    if (project(measure_[i], &x, &y)) {
+      line2(x - r, y, x + r, y, 4, kYellow);
+      line2(x, y - r, x, y + r, 4, kYellow);
+    }
+    if (i & 1) {
+      line3(measure_[i - 1], measure_[i], 4, kYellow);
+      snprintf(t, sizeof t, "%.2fm", length(measure_[i] - measure_[i - 1]) * scale);
+      label3((measure_[i - 1] + measure_[i]) * 0.5f, t, kYellow);
+    }
+  }
+  if (!orbit) {
+    float x = w_ * 0.5f, y = h_ * 0.5f;
+    line2(x - 3 * r, y, x - r, y, 3, kCyan);
+    line2(x + r, y, x + 3 * r, y, 3, kCyan);
+    line2(x, y - 3 * r, x, y - r, 3, kCyan);
+    line2(x, y + r, x, y + 3 * r, 3, kCyan);
+    if (centre > 0) {
+      snprintf(t, sizeof t, "%.2fm", centre * scale);
+      label(x, y + 6.5f * r, t, 3.4f * r, kCyan);
+    }
+  }
+  flush2d();
+}
+
+void Scene::drawPoints() {
+  const auto& pts = map.points();
+  glBindVertexArray(ptsVao_);
+  glBindBuffer(GL_ARRAY_BUFFER, ptsVbo_);
+  auto& dirty = map.dirtyBlocks();
+  for (size_t b = 0; b < dirty.size(); b++) {  // upload only blocks that changed
+    if (!dirty[b]) continue;
+    dirty[b] = 0;
+    size_t first = b * ReconMap::kBlock;
+    if (first >= pts.size()) continue;
+    size_t n = std::min(ReconMap::kBlock, pts.size() - first);
+    glBufferSubData(GL_ARRAY_BUFFER, GLintptr(first * sizeof(MapPoint)),
+                    GLsizeiptr(n * sizeof(MapPoint)), &pts[first]);
+  }
+  if (pts.empty()) return;
+  glEnable(GL_DEPTH_TEST);
+  glDisable(GL_BLEND);
+  glUseProgram(progPts_);
+  glUniformMatrix4fv(glGetUniformLocation(progPts_, "uViewProj"), 1, GL_FALSE, viewProj_.m);
+  glUniform3f(glGetUniformLocation(progPts_, "uEye"), eye_.x, eye_.y, eye_.z);
+  // Looking down into the room: hide the ceiling so the inside is visible.
+  bool cut = orbit && room.valid && pitch_ > 0.35f && room.height > 1.5f;
+  glUniform4f(glGetUniformLocation(progPts_, "uRange"), room.valid ? room.minY : -1.5f,
+              room.valid ? room.maxY : 1.5f, cut ? room.maxY - 0.2f : 1e6f,
+              colourByHeight ? 1.f : 0.f);
+  glUniform2f(glGetUniformLocation(progPts_, "uSize"),
+              ReconMap::kVoxel * 1.3f * proj_.m[5] * h_ * 0.5f, ReconMap::kMinHits);
+  glDrawArrays(GL_POINTS, 0, GLsizei(pts.size()));
+}
+
+bool Scene::project(V3 p, float* x, float* y) const {
+  float c[4];
+  mulPoint(viewProj_, p, c);
+  if (c[3] < 0.05f) return false;
+  *x = (c[0] / c[3] + 1) * 0.5f * w_;
+  *y = (1 - c[1] / c[3]) * 0.5f * h_;
+  return true;
+}
+
+void Scene::quad(const float p[8], const float c[4]) {
+  static const int order[6] = {0, 1, 2, 2, 1, 3};
+  for (int i : order) tri_.push_back({p[i * 2], p[i * 2 + 1], c[0], c[1], c[2], c[3]});
+}
+void Scene::line2(float x0, float y0, float x1, float y1, float w, const float c[4]) {
+  float dx = x1 - x0, dy = y1 - y0, l = std::sqrt(dx * dx + dy * dy);
+  if (l < 1e-3f) return;
+  dx *= w / 2 / l;
+  dy *= w / 2 / l;
+  float p[8] = {x0 - dx - dy, y0 - dy + dx, x0 - dx + dy, y0 - dy - dx,
+                x1 + dx - dy, y1 + dy + dx, x1 + dx + dy, y1 + dy - dx};
+  quad(p, c);
+}
+void Scene::line3(V3 a, V3 b, float w, const float c[4]) {
+  float ca[4], cb[4];
+  mulPoint(viewProj_, a, ca);
+  mulPoint(viewProj_, b, cb);
+  const float n = 0.051f;  // clip the part behind the viewer
+  if (ca[3] < n && cb[3] < n) return;
+  if (ca[3] < n) a = a + (b - a) * ((n - ca[3]) / (cb[3] - ca[3]));
+  if (cb[3] < n) b = b + (a - b) * ((n - cb[3]) / (ca[3] - cb[3]));
+  float x0, y0, x1, y1;
+  if (project(a, &x0, &y0) && project(b, &x1, &y1)) line2(x0, y0, x1, y1, w, c);
+}
+void Scene::label3(V3 p, const char* t, const float c[4]) {
+  float x, y;
+  if (project(p, &x, &y)) label(x, y, t, std::max(18.f, std::min(w_, h_) * 0.034f), c);
+}
+void Scene::label(float cx, float cy, const char* t, float h, const float c[4]) {
+  float w = h * 0.5f, gap = h * 0.28f, total = -gap;
+  for (const char* s = t; *s; s++) total += (*s == '.' ? 0 : *s == 'm' ? w * 1.3f : w) + gap;
+  float x = cx - total / 2, y = cy - h / 2, pad = h * 0.35f, lw = std::max(2.f, h * 0.12f);
+  float bg[8] = {x - pad, y - pad, x - pad, y + h + pad,
+                 x + total + pad, y - pad, x + total + pad, y + h + pad};
+  quad(bg, kDark);
+  for (; *t; t++) {
+    if (*t >= '0' && *t <= '9') {
+      for (int s = 0; s < 7; s++)
+        if (kDigit[*t - '0'] >> s & 1)
+          line2(x + kSeg[s][0] * w, y + kSeg[s][1] * h, x + kSeg[s][2] * w, y + kSeg[s][3] * h, lw, c);
+      x += w + gap;
+    } else if (*t == '.') {
+      line2(x - lw * 0.1f, y + h, x + lw * 0.1f, y + h, lw * 1.3f, c);
+      x += gap;
+    } else if (*t == 'm') {
+      float mw = w * 1.3f, top = y + h * 0.45f;
+      line2(x, top, x + mw, top, lw, c);
+      for (int i = 0; i < 3; i++) line2(x + mw * i / 2, top, x + mw * i / 2, y + h, lw, c);
+      x += mw + gap;
+    }
+  }
+}
+void Scene::flush2d() {
+  if (tri_.empty()) return;
+  glDisable(GL_DEPTH_TEST);
+  glEnable(GL_BLEND);
+  glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+  glUseProgram(prog2d_);
+  glUniform2f(glGetUniformLocation(prog2d_, "uScreen"), float(w_), float(h_));
+  glBindVertexArray(dynVao_);
+  glBindBuffer(GL_ARRAY_BUFFER, dynVbo_);
+  glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(tri_.size() * sizeof(Vertex2)), tri_.data(), GL_STREAM_DRAW);
+  glEnableVertexAttribArray(0);
+  glEnableVertexAttribArray(1);
+  glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, sizeof(Vertex2), nullptr);
+  glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, sizeof(Vertex2), (void*)offsetof(Vertex2, r));
+  glDrawArrays(GL_TRIANGLES, 0, GLsizei(tri_.size()));
+  tri_.clear();
+}
+
+void Scene::tap(float px, float py) {
+  if (proj_.m[0] == 0) return;  // nothing drawn yet
+  // Screen pixel -> ray. The m[8], m[9] terms handle an off-centre projection.
+  float nx = px / w_ * 2 - 1, ny = 1 - py / h_ * 2;
+  V3 c{(nx + proj_.m[8]) / proj_.m[0], (ny + proj_.m[9]) / proj_.m[5], -1};
+  M4 pose = rigidInverse(view_);
+  V3 d{pose.m[0] * c.x + pose.m[4] * c.y + pose.m[8] * c.z,
+       pose.m[1] * c.x + pose.m[5] * c.y + pose.m[9] * c.z,
+       pose.m[2] * c.x + pose.m[6] * c.y + pose.m[10] * c.z};
+  V3 hit;
+  if (map.pick(eye_, normalize(d), &hit)) measure_.push_back(hit);
+}
+void Scene::drag(float dx, float dy) {
+  yaw_ -= dx * 0.006f;
+  pitch_ = std::min(1.5f, std::max(-1.5f, pitch_ + dy * 0.006f));
+}
+void Scene::zoom(float f) {
+  if (f > 0) zoom_ = std::min(4.f, std::max(0.1f, zoom_ / f));
+}
+void Scene::undoMeasure() {
+  if (!measure_.empty()) measure_.pop_back();
+  if (measure_.size() & 1) measure_.pop_back();
+}
+void Scene::reset() {
+  map.clear();
+  measure_.clear();
+  room = RoomBox();
+  scale = 1;
+}
+std::string Scene::lastMeasure() const {
+  if (measure_.size() & 1) return "Tap the second point";
+  if (measure_.empty()) return "";
+  char t[48];
+  snprintf(t, sizeof t, "Last measurement: %.2f m", length(measure_.back() - measure_[measure_.size() - 2]) * scale);
+  return t;
+}
