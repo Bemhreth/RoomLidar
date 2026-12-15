@@ -26,6 +26,7 @@ layout(location=0) in vec4 aPoint;  // xyz + number of sightings
 uniform mat4 uViewProj;
 uniform vec3 uEye;
 uniform vec4 uRange;   // min height, max height, hide above, colour mode
+uniform vec2 uDist;    // distance of the first colour, length of the scale
 uniform vec4 uPlain;   // one colour for all points if w > 0
 uniform vec2 uSize;    // voxel size in pixels at 1 m, minimum sightings
 out vec3 vCol;
@@ -45,7 +46,7 @@ void main() {
   gl_PointSize = clamp(uSize.x / max(gl_Position.w, 0.05), 1.5, 24.0);
   float t = uRange.w > 0.5
       ? 1.0 - (aPoint.y - uRange.x) / max(uRange.y - uRange.x, 0.05)
-      : d / 5.0;
+      : (d - uDist.x) / uDist.y;
   vCol = uPlain.w > 0.0 ? uPlain.rgb : rainbow(t);
 })";
 const char* kPtsFs = R"(#version 300 es
@@ -150,20 +151,39 @@ bool Scene::initGl() {
   return progCam_ && progPts_ && prog2d_;
 }
 
-void Scene::orbitCamera(M4* view, M4* proj) const {
-  V3 target = all.valid ? all.centre : V3{0, 0, 0};
-  float size = all.valid ? length(all.corner[7] - all.corner[0]) : 4;
+void Scene::orbitCamera(M4* view, M4* proj) {
+  // Frame the known rooms. Before any room is known, frame the points themselves.
+  V3 lo{1e9f, 1e9f, 1e9f}, hi{-1e9f, -1e9f, -1e9f};
+  auto add = [&](V3 p) {
+    lo = {std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z)};
+    hi = {std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z)};
+  };
+  if (!world->rooms.empty()) {
+    for (auto& r : world->rooms) for (int i = 0; i < 8; i++) add(r.box.corner(i));
+  } else if (all.valid) {
+    for (V3 c : all.corner) add(c);
+  } else {
+    add(eye_ - V3{2, 1.5f, 2});
+    add(eye_ + V3{2, 1.5f, 2});
+  }
+  V3 target = (lo + hi) * 0.5f;
+  float size = std::min(80.f, std::max(2.f, length(hi - lo)));
   float aspect = float(w_) / h_;
-  float fov = 0.9f, dist = size * 0.62f / std::tan(fov / 2) / std::min(1.f, aspect) * zoom_;
+  float fov = 0.9f, dist = size * 0.62f / std::tan(fov / 2) / std::min(1.f, aspect * 1.2f) * zoom_;
   V3 eye = target + V3{std::cos(pitch_) * std::sin(yaw_), std::sin(pitch_),
                        std::cos(pitch_) * std::cos(yaw_)} * dist;
   *view = rigidInverse(cameraPose(eye, target, {0, 1, 0}));
-  *proj = perspective(fov, aspect, 0.05f, 100);
+  *proj = perspective(fov, aspect, std::max(0.05f, dist * 0.01f), dist + size * 3);
+  start_ = std::max(0.f, dist - size * 0.5f);
+  reach_ = size;
 }
 
 void Scene::draw(const M4& view, const M4& proj, const float* uv) {
   view_ = view;
   proj_ = proj;
+  start_ = 0;
+  reach_ = 5;
+  taken_.clear();
   if (orbit) orbitCamera(&view_, &proj_);
   viewProj_ = mul(proj_, view_);
   M4 pose = rigidInverse(view_);
@@ -193,20 +213,6 @@ void Scene::draw(const M4& view, const M4& proj, const float* uv) {
   char t[64];
   const float scale = world->scale;  // correction from sound ranging
   if (orbit) {
-    for (auto& i : world->items) {
-      drawBox(i.box, 2, kOrange);
-      if (i.room != here) continue;
-      std::string name;
-      if (i.label) {
-        for (const char* c = labelName(i.label); *c; c++) name += char(toupper(*c));
-        name += ' ';
-      }
-      snprintf(t, sizeof t, "%s%.1fx%.1fx%.1fm", name.c_str(), i.box.length() * scale, i.box.width() * scale,
-               i.box.height() * scale);
-      V3 top = i.box.centre();
-      top.y = i.box.y1;
-      label3(top, t, kOrange);
-    }
     for (auto& r : world->rooms) {
       bool mine = r.id == here;
       drawBox(r.box, mine ? 3 : 1.5f, mine ? kWhite : kGrey);
@@ -242,6 +248,22 @@ void Scene::draw(const M4& view, const M4& proj, const float* uv) {
     for (const char* p = kindName(o.kind); *p; p++) name += char(toupper(*p));
     if (o.kind == kUnknown) name += '?';
     label3((o.corner(0) + o.corner(3)) * 0.5f, name.c_str(), c);
+  }
+  if (orbit) {
+    for (auto& i : world->items) {
+      drawBox(i.box, 2, kOrange);
+      if (i.room != here) continue;
+      std::string name;
+      if (i.label) {
+        for (const char* c = labelName(i.label); *c; c++) name += char(toupper(*c));
+        name += ' ';
+      }
+      snprintf(t, sizeof t, "%s%.1fx%.1fx%.1fm", name.c_str(), i.box.length() * scale, i.box.width() * scale,
+               i.box.height() * scale);
+      V3 top = i.box.centre();
+      top.y = i.box.y1;
+      label3(top, t, kOrange);
+    }
   }
   if (marks)
     for (size_t i = 0; i < marks->size(); i++) {
@@ -315,6 +337,7 @@ void Scene::drawPoints() {
               colourByHeight ? 1.f : 0.f);
   glUniform2f(glGetUniformLocation(progPts_, "uSize"),
               ReconMap::kVoxel * 1.3f * proj_.m[5] * h_ * 0.5f, ReconMap::kMinHits);
+  glUniform2f(glGetUniformLocation(progPts_, "uDist"), start_, reach_);
   glUniform4f(glGetUniformLocation(progPts_, "uPlain"), 0, 0, 0, 0);
   glDrawArrays(GL_POINTS, 0, GLsizei(pts.size()));
 
@@ -369,7 +392,18 @@ void Scene::line3(V3 a, V3 b, float w, const float c[4]) {
 }
 void Scene::label3(V3 p, const char* t, const float c[4]) {
   float x, y;
-  if (project(p, &x, &y)) label(x, y, t, std::max(18.f, std::min(w_, h_) * 0.034f), c);
+  if (!project(p, &x, &y)) return;
+  float h = std::max(18.f, std::min(w_, h_) * 0.03f), half = strlen(t) * h * 0.42f;
+  // Shift a label that would cover another one; leave it out if there is no room.
+  for (float dy : {0.f, -2.f, 2.f, -4.f, 4.f}) {
+    Rect q{x - half, y + dy * h - h * 0.9f, x + half, y + dy * h + h * 0.9f};
+    bool free = true;
+    for (auto& o : taken_) free &= q.x1 < o.x0 || q.x0 > o.x1 || q.y1 < o.y0 || q.y0 > o.y1;
+    if (!free) continue;
+    taken_.push_back(q);
+    label(x, y + dy * h, t, h, c);
+    return;
+  }
 }
 void Scene::label(float cx, float cy, const char* t, float h, const float c[4]) {
   float w = h * 0.5f, gap = h * 0.28f, total = -gap;

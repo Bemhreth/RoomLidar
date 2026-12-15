@@ -171,10 +171,23 @@ int main() {
   world.rooms.push_back(r);
   for (auto& b : findItems(world.map, r)) { Item i; i.id = 1; i.room = 1; i.box = b; world.items.push_back(i); }
   check("objects found", world.items.size(), 1, 0);
+  // A tracking glitch can leave a few points far away. The 3D view must still show the room.
+  for (int i = 0; i < 9000; i++)
+    world.map.addPoint({300 + 3 * uni(rng), 2 * uni(rng), -200 + 3 * uni(rng)}, 5);
+  s.all = world.map.estimateRoom();
   s.orbit = true;
-  s.colourByHeight = true;
   s.draw(view, proj, nullptr);
   save("room3d.ppm", SW, SH);
+  auto coloured = [&] {
+    std::vector<uint8_t> px(SW * SH * 4);
+    glReadPixels(0, 0, SW, SH, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+    size_t n = 0;
+    for (size_t i = 0; i < px.size(); i += 4) n += px[i] + px[i + 1] + px[i + 2] > 120;
+    return float(n) / (SW * SH);
+  };
+  float share = coloured();
+  printf("room fills %.0f %% of the 3D view\n", share * 100);
+  if (share < 0.15f) { puts("3D view empty FAIL"); fails++; }
 
   FILE* f = fopen("room.ply", "wb");
   if (!f || !world.map.writePly(f)) { puts("ply FAIL"); fails++; }

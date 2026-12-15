@@ -59,7 +59,11 @@ class Mapper {
   std::vector<V3> estimated;                 // filled-in plain surfaces
   int estimatedVersion = 0;
   // Sparse fallback points, in session coordinates.
-  void addSparse(V3 p) { if (scanning) world.map.addPoint(transform(toMap, p), ReconMap::kMinHits); }
+  // Only near ones: ARCore also tracks things hundreds of metres away, outside a window.
+  void addSparse(V3 p, V3 eye) {
+    if (scanning && !checking() && length(p - eye) < ReconMap::kMaxRange)
+      world.map.addPoint(transform(toMap, p), ReconMap::kMinHits);
+  }
 
   void forgetHere();          // delete the current place
   void forgetAll();
@@ -110,7 +114,8 @@ class Mapper {
   V3 sun_{0, -1, 0};
   float sunTurn_ = 0;          // compass correction found from a sun patch
   int sunFixes_ = 0;
-  double nextSun_ = 0;
+  double nextSun_ = 0, lastFrame_ = 0;
+  V3 lastSession_{};           // camera position in the previous frame, session coordinates
   SunFloor floor_;
   bool sunCut_ = false;
   bool marking_ = false;

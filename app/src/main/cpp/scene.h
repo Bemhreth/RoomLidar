@@ -37,7 +37,10 @@ class Scene {
 
  private:
   struct Vertex2 { float x, y, r, g, b, a; };
-  void orbitCamera(M4* view, M4* proj) const;
+  void orbitCamera(M4* view, M4* proj);
+  struct Rect { float x0, y0, x1, y1; };
+  std::vector<Rect> taken_;    // labels already drawn in this picture
+  float reach_ = 5, start_ = 0;  // distances covered by the colour scale
   void drawPoints();
   void drawBox(const Box& b, float w, const float c[4]);
   const Room* current() const;

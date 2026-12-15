@@ -330,6 +330,18 @@ RoomBox ReconMap::estimateRoom() const {
   for (auto& p : points_)
     if (p.hits >= kMinHits && n++ % step == 0) s.push_back({p.x, p.y, p.z});
 
+  // Ignore strays far from the bulk of the map, or they would blow up the box.
+  auto median = [](std::vector<float>& v) {
+    std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
+    return v[v.size() / 2];
+  };
+  std::vector<float> m[3], away;
+  for (V3 p : s) { m[0].push_back(p.x); m[1].push_back(p.y); m[2].push_back(p.z); }
+  V3 middle{median(m[0]), median(m[1]), median(m[2])};
+  for (V3 p : s) away.push_back(length(p - middle));
+  const float limit = std::max(8.f, 4 * median(away));
+  s.erase(std::remove_if(s.begin(), s.end(), [&](V3 p) { return length(p - middle) > limit; }), s.end());
+
   std::vector<float> a, b;
   auto project = [&](float yaw, size_t stride, float e[4]) {
     float c = std::cos(yaw), q = std::sin(yaw);

@@ -218,6 +218,17 @@ void Mapper::onFrame(const DepthFrame& depth, const GrayImage& gray, const M4& p
   }
   if (checkUntil_ > 0 && now > checkUntil_) checkUntil_ = 0;  // trust the phone's own tracking
 
+  // Nobody moves 1.5 m between two pictures: tracking jumped. Check the position before
+  // adding anything, or a second, shifted copy of the room would appear.
+  V3 at{pose.m[12], pose.m[13], pose.m[14]};
+  if (lastFrame_ > start_ && now - lastFrame_ < 0.5 && length(at - lastSession_) > 1.5f && !world.views.empty()) {
+    checkUntil_ = now + 8;
+    epoch_++;
+    search_.active = guess_.valid = false;
+  }
+  lastFrame_ = now;
+  lastSession_ = at;
+
   M4 mapPose = mul(toMap, pose);
   V3 eye{mapPose.m[12], mapPose.m[13], mapPose.m[14]};
   V3 dir{-mapPose.m[8], -mapPose.m[9], -mapPose.m[10]};

@@ -509,6 +509,8 @@ void App::readDepth(const ArCamera* camera, double now) {
 void App::readSparsePoints() {
   ArPointCloud* pc = nullptr;
   if (mapper.checking()) return;
+  M4 cam = rigidInverse(view_);
+  V3 eye{cam.m[12], cam.m[13], cam.m[14]};
   if (ArFrame_acquirePointCloud(session_, frame_, &pc) != AR_SUCCESS) return;
   int64_t stamp = 0;
   ArPointCloud_getTimestamp(session_, pc, &stamp);
@@ -519,7 +521,7 @@ void App::readSparsePoints() {
     ArPointCloud_getNumberOfPoints(session_, pc, &n);
     ArPointCloud_getData(session_, pc, &p);
     for (int i = 0; i < n; i++, p += 4)
-      if (p[3] > 0.3f) mapper.addSparse({p[0], p[1], p[2]});
+      if (p[3] > 0.3f) mapper.addSparse({p[0], p[1], p[2]}, eye);
   }
   ArPointCloud_release(pc);
 }
