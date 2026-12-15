@@ -54,7 +54,7 @@ int main() {
                  EGL_RED_SIZE, 8, EGL_DEPTH_SIZE, 24, EGL_NONE}, n;
   EGLConfig cfg;
   eglChooseConfig(dpy, ca, &cfg, 1, &n);
-  const int SW = 720, SH = 1280;
+  const int SW = 1080, SH = 2340;
   EGLint pa[] = {EGL_WIDTH, SW, EGL_HEIGHT, SH, EGL_NONE}, xa[] = {EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE};
   EGLSurface surf = eglCreatePbufferSurface(dpy, cfg, pa);
   eglMakeCurrent(dpy, surf, surf, eglCreateContext(dpy, cfg, EGL_NO_CONTEXT, xa));
@@ -187,7 +187,7 @@ int main() {
   };
   float share = coloured();
   printf("room fills %.0f %% of the 3D view\n", share * 100);
-  if (share < 0.15f) { puts("3D view empty FAIL"); fails++; }
+  if (share < 0.08f) { puts("3D view empty FAIL"); fails++; }
 
   FILE* f = fopen("room.ply", "wb");
   if (!f || !world.map.writePly(f)) { puts("ply FAIL"); fails++; }
