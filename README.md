@@ -13,7 +13,7 @@ An Android app that measures the world with an ordinary phone, no lidar sensor n
 The engine is plain C++17 with no Android in it, so you can change and test most of it **on a Linux PC
 without a phone**.
 
-**Version 4.0** · [User guide](docs/USER_GUIDE.md) · [How to contribute](CONTRIBUTING.md)
+**Version 4.0** · [Download](https://github.com/Bemhreth/RoomLidar/releases) · [User guide](docs/USER_GUIDE.md) · [How to contribute](CONTRIBUTING.md)
 
 > **Status: experimental.** Accuracy has only been measured in simulation. Comparisons with a tape
 > measure, laser meter or surveyed points are the most useful thing you can contribute.
@@ -125,6 +125,7 @@ C++ is in `app/src/main/cpp`, Java in `app/src/main/java/com/roomlidar/app`.
 | Add an export format | `Survey::write` in `survey.cpp` |
 | Add a button | `MainActivity.java`, `App::command` in `app.cpp` |
 | Call new C++ from Java | `jni.cpp` and `Native.java` |
+| Publish a release | Steps in [CONTRIBUTING.md](CONTRIBUTING.md) |
 | Update ARCore | Version, header address and checksum in `app/build.gradle` |
 
 ## Where help is needed
@@ -162,4 +163,5 @@ keep the notices. Contributions are accepted under the same licence.
 Third-party parts are listed in [NOTICE](NOTICE). The ARCore SDK is **not** covered by this licence: the
 build downloads it from Google under Google's terms.
 
-`app/test.keystore` is a public test key, so anyone can sign an app with it. Never use it for a release.
+`app/test.keystore` is a public test key, so anyone can sign an app with it. The current pre-releases use
+it; a stable release needs a private key, kept in GitHub's secrets.

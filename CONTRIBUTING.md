@@ -32,6 +32,14 @@ homes or people, or exact home locations.**
 - Saved places must stay readable: add new data at the end of the file format and keep reading old files.
 - New dependencies need a licence compatible with Apache 2.0 and an entry in `NOTICE`.
 
+## Publish a release (maintainers)
+
+1. Raise `versionName` in `app/build.gradle` and the version in `README.md`.
+2. Write `docs/releases/vX.Y.md`. Say what was tested only in simulation.
+3. Merge to `main`, then run `git tag vX.Y && git push origin vX.Y`.
+
+GitHub tests and builds the tag and publishes the APK as a pre-release.
+
 ## Licence of contributions
 
 By submitting a contribution you agree that it is licensed under the Apache License 2.0, as described in
