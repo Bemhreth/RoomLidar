@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 #include "app.h"
 
 static App& app() { static App a; return a; }

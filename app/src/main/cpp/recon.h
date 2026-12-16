@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // Room reconstruction: fuses depth frames into a voxel-filtered point cloud.
 // Pure C++, no Android or OpenGL, so it can be tested on a PC.
 #pragma once

@@ -12,7 +12,7 @@ set_target_properties(tflite PROPERTIES IMPORTED_LOCATION
     ${ARCORE_LIBPATH}/${ANDROID_ABI}/libtensorflowlite_jni.so)
 
 add_library(roomlidar SHARED geo.cpp jpeg.cpp track.cpp far.cpp survey.cpp walk.cpp light.cpp surfaces.cpp objects.cpp prepare.cpp detector.cpp app.cpp jni.cpp recon.cpp places.cpp mapper.cpp autopilot.cpp scene.cpp sonar.cpp sonar_io.cpp)
-target_include_directories(roomlidar PRIVATE third_party/arcore)
+target_include_directories(roomlidar PRIVATE ${ARCORE_LIBPATH}/../include)
 # Optimise debug builds too: the depth and sound loops are heavy.
 target_compile_options(roomlidar PRIVATE -O3 -Wall)
 target_link_libraries(roomlidar arcore tflite GLESv3 aaudio log android)

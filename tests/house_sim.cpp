@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // A simulated two-room house: checks place recognition, rooms, objects, scan memory,
 // vanished furniture, joining of places, and that a different house is not "recognised".
 #include <sys/stat.h>

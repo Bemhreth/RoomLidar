@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // A simulated room with a mirror, a sunlit window, a door, furniture and a plain wall area
 // without depth. Checks that each is recognised and that reflections leave the map.
 #include <sys/stat.h>
@@ -348,7 +349,7 @@ int main() {
   Detection d{};
   float q[4] = {0.1f, 0.2f, 0.4f, 0.6f};  // a box in the upright picture of a phone held upright
   boxToCamera(q, 640, 480, -1, 0, &d);
-  ok("boxes turn back to camera pixels", std::fabs(d.x0 - 64) < 1 && std::fabs(d.x1 - 256) < 1 || std::fabs(d.x0 - 384) < 1, "%.0f %.0f %.0f", d.x0, d.x1, d.y0);
+  ok("boxes turn back to camera pixels", (std::fabs(d.x0 - 64) < 1 && std::fabs(d.x1 - 256) < 1) || std::fabs(d.x0 - 384) < 1, "%.0f %.0f %.0f", d.x0, d.x1, d.y0);
   printf("%d blinks, %d echoes, %d frames with a question open\n", blinks, echoes, asked);
   puts(fails ? "LIGHT FAILED" : "LIGHT PASSED");
   return fails != 0;

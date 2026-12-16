@@ -1,0 +1,14 @@
+Room Lidar
+Copyright 2026 Bemhreth Gezahegn
+
+This product includes or uses third-party components:
+
+- app/src/main/assets/objects.tflite: SSDLite MobileDet trained on COCO, from
+  https://github.com/google-coral/test_data, Apache License 2.0
+  (app/src/main/assets/objects-LICENSE.txt).
+- TensorFlow Lite, added at build time, Apache License 2.0.
+- Gradle wrapper (gradlew, gradlew.bat, gradle/wrapper), Apache License 2.0.
+
+Not covered by this project's licence: the ARCore SDK. Its header and libraries are
+downloaded from Google at build time and are governed by the ARCore Additional Terms of
+Service, https://developers.google.com/ar/develop/terms.

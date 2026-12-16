@@ -1,178 +1,165 @@
 # Room Lidar
 
-Scans a room with an Android phone and rebuilds it as a coloured 3D point cloud with
-distances. It is written in C++17 on the NDK with OpenGL ES 3, ARCore's C API and AAudio. Android
-needs a little Java for permissions and buttons; that is `MainActivity.java`.
+[![Build APK](https://github.com/Bemhreth/RoomLidar/actions/workflows/build.yml/badge.svg)](https://github.com/Bemhreth/RoomLidar/actions/workflows/build.yml)
+[![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 
-## Build and install
+An Android app that measures the world with an ordinary phone, no lidar sensor needed. It has two modes:
 
-**Android Studio:** use a current version, choose *Open*, pick this folder, accept the SDK/NDK
-downloads, plug in the phone with USB debugging on, and press Run.
+- **Rooms:** builds a coloured 3D point cloud, works out room sizes, recognises places it has seen,
+  and finds doors, windows, mirrors and furniture.
+- **Walk outside:** collects street data for maps: long-range 3D points, GPS-tagged photos, and tagged
+  road features, exported as GeoJSON and LAS.
 
-**No Android Studio:** push this folder to a GitHub repository. The included workflow builds the
-app; download `RoomLidar-apk` from the finished run under *Actions*.
+The engine is plain C++17 with no Android in it, so you can change and test most of it **on a Linux PC
+without a phone**.
 
-The phone needs Android 9 or newer and ARCore. Dense scanning also needs ARCore's Depth API; check
-your model at https://developers.google.com/ar/devices. Without it you only get sparse points.
+**Version 4.0** · [User guide](docs/USER_GUIDE.md) · [How to contribute](CONTRIBUTING.md)
 
-## Use
+> **Status: experimental.** Accuracy has only been measured in simulation. Comparisons with a tape
+> measure, laser meter or surveyed points are the most useful thing you can contribute.
 
-1. Move the phone slowly **sideways**, not just turning on the spot: depth comes from movement.
-2. Show it all four walls, the floor and the ceiling. It then knows the room and its size.
-3. Walk through the door and carry on: the next room is added to the same place.
-4. Tap two points to measure between them. **3D view** shows rooms (R1, R2...) and objects.
-5. Close the app when you are done; the place is saved on the phone by itself.
+## Start in five minutes
 
-| Button | Does |
+```sh
+sudo apt install g++ python3
+git clone https://github.com/Bemhreth/RoomLidar.git
+cd RoomLidar
+tests/run.sh
+```
+
+This scans a simulated house and walks a simulated street, then checks the results against the truth.
+It takes two to three minutes; `tests/run.sh sonar` is a quick first try.
+
+**To build the app:** open the folder in a current Android Studio, accept the SDK and NDK downloads,
+and press Run with a phone connected. Or push to your fork and download `RoomLidar-apk` from the
+finished run under *Actions*. On a fork, enable Actions first.
+
+The phone needs Android 9 or newer and [ARCore](https://developers.google.com/ar/devices). Dense room
+scanning also needs ARCore's Depth API.
+
+## How it fits together
+
+```mermaid
+flowchart TD
+  UI["Java: buttons, permissions, GPS"] --> JNI[jni.cpp] --> APP["app.cpp: ARCore session, one call per frame"]
+  APP --> MAP["mapper.cpp: rooms mode"]
+  APP --> WALK["walk.cpp: walking mode"]
+  MAP --> RECON["recon.cpp: point map"]
+  MAP --> PLACES["places.cpp: recognition, rooms"]
+  MAP --> SURF["surfaces.cpp, light.cpp: walls, glass, mirrors"]
+  WALK --> SURVEY["survey.cpp: tags, files"]
+  SURVEY --> TRACK["track.cpp: path correction"]
+  WALK --> FAR["far.cpp: long-range points"]
+  APP --> SCENE["scene.cpp: OpenGL ES"]
+```
+
+**Threads:** everything runs on the OpenGL thread, except the object model (`detector.cpp`), the
+walking mode's worker (`walk.cpp`), audio callbacks (`sonar_io.cpp`) and Java's own threads. Java
+reaches C++ through `queueEvent`. The exceptions are `resume` and `pause`, called while the OpenGL
+thread is stopped, and small thread-safe reads such as `status`.
+
+**Coordinates:** metres, Y up, right-handed.
+
+| Frame | Meaning |
 |---|---|
-| Pause / Scan | Stops or continues adding points |
-| 3D view / Live | Free 3D view of the map, or through the camera |
-| Auto | The app chooses light, sound and depth source (below) |
-| Save | Writes a `.ply` file for MeshLab, CloudCompare or Blender |
-| Light, Sound | Switch them by hand; this turns Auto off |
-| Colour, Picture | Colour by distance or height; camera picture or black |
-| Undo | Removes the last measurement |
-| Name room | Names the room you are in |
-| Mark | Tap four corners of a mirror, window or door, then say what it is |
-| Forget | Deletes this place, or all places, from the phone |
+| Camera | +X picture right, +Y picture up, looking along -Z |
+| Session | ARCore's world; starts anew with each camera session |
+| Map | A saved place. `Mapper::toMap` converts session to map |
+| Earth | Walking mode: x east, y up, z south, around the first GPS position |
 
-### Auto
+### Engine: no Android, tested on a PC
 
-| Situation | Choice |
-|---|---|
-| Dark | Light on; off again in strong light |
-| Held still, square to a wall, distances not checked yet | Sound check |
-| Dense depth is mostly empty | Adds ARCore's sparse tracking points |
-| Surface already scanned | Skipped |
-| Possible window, mirror or blank wall ahead | Blinks the light and compares two pictures |
-| Standing in front of a possible window or mirror | Listens for an echo |
+| File | Job | Test |
+|---|---|---|
+| `recon.cpp` | Depth to points, noise removal, scan memory, tap picking, PLY | `house`, `draw` |
+| `places.cpp` | Recognising views, finding rooms and separate objects | `house` |
+| `mapper.cpp` | Saved places, position, joining maps, questions to the user | `house`, `light` |
+| `surfaces.cpp` | Filling plain walls; telling doors, windows and mirrors apart | `light` |
+| `light.cpp` | Sun position, sunlight patches, lamp reflections | `light` |
+| `objects.cpp` | Names for objects, from 3D shape and camera model | `light` |
+| `autopilot.cpp` | Auto mode: when to use light, sound and sparse points | `house` |
+| `sonar.cpp` | Chirp, echo detection, scale correction | `sonar` |
+| `track.cpp` | Path correction with GPS, loops and known points | `walk_sim` |
+| `far.cpp` | Points beyond the depth camera's reach | `walk_sim` |
+| `survey.cpp` | Walk data, tags, GeoJSON, LAS, report | `walk_sim` |
+| `walk.cpp` | When to take photos, background work, hiding people | `walk_run` |
+| `geo.cpp` | Latitude/longitude, local metres, UTM | `walk_sim` |
+| `jpeg.cpp` | JPEG writer with GPS tags | `walk_run` |
+| `prepare.cpp` | Turns camera pictures upright for the object model | `light` |
 
-### Places, rooms and objects
-
-The app remembers patterns seen by the camera together with their 3D positions. On the next visit it
-compares what it sees with every saved place. Two matching views that agree on the position are
-needed before it says "I know this place". It needs texture for this: pictures, shelves, furniture.
-Bare white rooms and rooms that look identical are hard to tell apart.
-
-- A surface that was scanned well is not scanned again. Far-away surfaces count less, so going
-  closer still improves them.
-- If the camera sees through something it remembers, such as a moved chair, that part is forgotten.
-- If two places saved separately turn out to be connected, they are joined.
-- Objects are separate things standing in a room. Objects that touch count as one.
-- Scans stay in the app's private storage. Nothing is uploaded. Uninstalling deletes them.
-
-### Plain walls
-
-Depth on most phones comes from texture, so a plain wall gives none. If the wall around a blank area
-was measured, and ARCore's planes, its smoothed depth or the glow of the light agree, the area is
-filled in. Filled areas are **grey-violet**: they are estimated, not measured, and are not saved in
-the `.ply` file.
-
-### Doors, windows and mirrors
-
-An opening is a part of a wall the camera sees through. These clues decide what it is:
-
-| Clue | Points to |
-|---|---|
-| You walked through it, or it reaches the floor | Door |
-| Things behind it are a flipped copy of the room | Mirror |
-| Strong reflection of the phone's light | Mirror |
-| Weak reflection of the phone's light, or sun glare | Glass |
-| Echo from the wall's distance although the camera sees farther | Glass or mirror |
-| A patch of sunlight on the floor traces back to it | Window |
-| The camera model sees a TV there | Solid |
-
-Reflections and things outside are removed from the map. If the clues disagree, the app asks once.
-**Mark** always wins over automatic detection.
-
-The sun's position is calculated on the phone from the time and your rough location. The compass only
-gives a first guess: the shape of a sunlight patch corrects it. Never point the camera at the sun.
-
-### Object names
-
-Two independent guesses are combined: the 3D shape (table, chair, sofa, bed, cupboard) and a small
-camera model that runs on the phone (also TV, fridge, toilet, plant, sink, oven). A name only appears
-from 60 % certainty; otherwise the object stays unnamed.
-
-### Walking mode (map data)
-
-**Walk outside** records a walk for mapping. It works without the Depth API too, but still needs ARCore.
-
-1. Start under open sky and wait until the app shows a map position.
-2. Point the phone at the side of the road and walk normally. Far points come from comparing pictures
-   1 to 6 m apart, so they need sideways movement; pointing straight ahead gives few.
-3. **Tag**: choose what you are marking once, then tap each one on the screen. Road width takes two
-   taps. **Surface** applies from where you stand until you change it.
-4. Finish where you started, looking the same way, so the loop can be closed. Press **Finish** before
-   leaving the app: until then only the path and tags are saved regularly, not the 3D points.
-
-**Known points** are places whose position was measured by surveying equipment. Tap one and type its
-position: it either corrects the walk or, with the tick box, only checks it. `report.txt` then shows
-the real error. Without known points all errors are estimates.
-
-**RTK receiver**: let the receiver's app (for example SW Maps or Lefebure NTRIP Client) provide its
-position as Android's mock location. Mount the antenna directly above the phone. The distance between
-antenna and phone is not corrected.
-
-| File in the ZIP | Content |
-|---|---|
-| `walk.geojson` | Path by surface, tags, road widths, each with `accuracy_m` |
-| `points.las` | 3D points in WGS84 / UTM, with colour, ground class, and range error in cm as "user data" |
-| `photos/`, `photos.csv` | Photos with corrected GPS tags, direction, lens values and camera pose |
-| `report.txt` | Distances, GPS quality, loops, checks against known points |
-| `gnss_raw.csv`, `motion.csv` | Raw satellite and motion readings for later processing |
-
-Heads and vehicles found by the object model are blocked out before a photo is stored. The model
-misses some, mostly small and distant ones, so check photos before publishing. If the model is not
-available, photos are kept unblurred and marked `no` in `photos.csv`.
-
-### Sound
-
-Turn the media volume up. With Auto on, the phone chirps when you hold it still and square to a wall. Hold it still,
-straight at a bare wall, for a few seconds at about 0.7 m, then 1.5 m, then 2.5 m. Sound then either
-confirms the camera's distances or corrects all displayed and saved lengths. It is one
-number for the whole scan: sound spreads too widely to add detail to the 3D shape. Curtains, sofas
-and noise weaken the echo. Use the phone's own speaker, not headphones.
-
-## Files (`app/src/main/cpp`)
+### Phone layer
 
 | File | Job |
 |---|---|
-| `recon.cpp` | Depth image to 3D points, noise removal, room size, tap picking, PLY |
-| `places.cpp` | View recognition, rooms, objects |
-| `mapper.cpp` | Saved places, position, joining maps |
-| `autopilot.cpp` | Auto mode |
-| `light.cpp` | Sun position, sunlight patches, reflections of the light |
-| `surfaces.cpp` | Plain walls, doors, windows, mirrors |
-| `objects.cpp` | Object names |
-| `detector.cpp`, `prepare.cpp` | Runs the camera model |
-| `walk.cpp` | Walking mode: photos, background work |
-| `survey.cpp` | Walk data: points, tags, loops, GeoJSON, LAS |
-| `track.cpp` | Path correction with GPS, loops and known points |
-| `far.cpp` | Long-range points |
-| `geo.cpp`, `jpeg.cpp` | Map coordinates, photos with GPS tags |
-| `sonar.cpp` | Chirp, echo detection, scale correction |
+| `app.cpp` | ARCore session, camera, depth, switching modes. Builds only for Android |
+| `scene.cpp` | Shaders, labels, 3D view. Test: `draw` |
 | `sonar_io.cpp` | Speaker and microphone (AAudio) |
-| `scene.cpp` | OpenGL ES shaders, labels, 3D viewer |
-| `app.cpp` | ARCore session, camera pose, depth images |
+| `detector.cpp` | Runs the object model (TensorFlow Lite) |
+| `jni.cpp` | Functions Java can call |
+| `Native.java` | The same functions, seen from Java |
+| `MainActivity.java` | Rooms screen, permissions, touch |
+| `WalkTools.java` | Walking screen, tags, GPS, ZIP export |
+| `RawLog.java` | Raw satellite and motion logs, phone temperature |
 
-Settings to tune (voxel size, range, confidence) are at the top of `ReconMap` in `recon.h`.
+C++ is in `app/src/main/cpp`, Java in `app/src/main/java/com/roomlidar/app`.
 
-## Tests on a Linux PC
+### Tests
 
-    sudo apt install g++ libgles-dev libegl-dev libgl1-mesa-dri
-    S=app/src/main/cpp
-    CORE="$S/recon.cpp $S/places.cpp $S/light.cpp $S/surfaces.cpp $S/objects.cpp"
-    g++ -std=c++17 -O3 -I$S tests/host_sim.cpp $CORE $S/scene.cpp -lEGL -lGLESv2 -o sim && ./sim
-    g++ -std=c++17 -O3 -I$S tests/house_sim.cpp $CORE $S/mapper.cpp $S/autopilot.cpp -o house && ./house
-    g++ -std=c++17 -O3 -I$S tests/light_sim.cpp $CORE $S/mapper.cpp $S/prepare.cpp -o light && ./light
-    WALK="$S/recon.cpp $S/places.cpp $S/track.cpp $S/far.cpp $S/geo.cpp $S/jpeg.cpp $S/survey.cpp"
-    g++ -std=c++17 -O3 -I$S tests/walk_sim.cpp $WALK -o walk && ./walk
-    g++ -std=c++17 -O3 -I$S tests/walk_run.cpp $WALK $S/walk.cpp -lpthread -o walkrun && ./walkrun
-    g++ -std=c++17 -O2 -I$S tests/sonar_sim.cpp $S/sonar.cpp -o sonar && ./sonar
+| File | Simulates |
+|---|---|
+| `house_sim.cpp` | Two-room house: recognition, rooms, scan memory, moved furniture, joining places |
+| `light_sim.cpp` | Mirror, sunlit window, door, plain wall, table and chair |
+| `walk_sim.cpp` | Path correction, long-range points, export files |
+| `walk_run.cpp` | A walk through the real controller, with its background thread |
+| `sonar_sim.cpp` | Wall echoes in noise |
+| `host_sim.cpp` | Drawing and measuring. Needs `libegl-dev libgles-dev libgl1-mesa-dri`; run `tests/run.sh draw` |
 
-`app/test.keystore` is a throwaway test key with a public password, so that updates install over
-each other. Use your own private key before publishing the app.
+## Where to change things
 
-`arcore_c_api.h` is Google's, under the Apache 2.0 licence.
-`objects.tflite` is SSDLite MobileDet trained on COCO, from google-coral/test_data, also Apache 2.0.
+| You want to | Start at |
+|---|---|
+| Tune range, voxel size or confidence | Constants at the top of `ReconMap` in `recon.h` |
+| Add a road tag | `TagKind` in `survey.h`, `kKeys` in `survey.cpp`, `TAGS` in `WalkTools.java`, all in the same order. Ground-level tags also go into `flat` in `App::placeTag` |
+| Change how mirrors and windows are decided | `Opening::judge` in `surfaces.cpp` |
+| Teach it another object shape | `shapeScores` in `objects.cpp` |
+| Add an export format | `Survey::write` in `survey.cpp` |
+| Add a button | `MainActivity.java`, `App::command` in `app.cpp` |
+| Call new C++ from Java | `jni.cpp` and `Native.java` |
+| Update ARCore | Version, header address and checksum in `app/build.gradle` |
+
+## Where help is needed
+
+**Measuring on real phones** (no programming needed)
+- Scan a room, measure it with a tape or laser, and report both with your phone model.
+- Walk a block with surveyed known points and share `report.txt`.
+- Try mirrors, windows and sound ranging. Their limits are guesses until tested.
+
+**Known gaps**
+- The distance between an RTK antenna and the phone is not corrected.
+- Only the path and tags are saved during a walk; 3D points are lost if the app closes before *Finish*.
+- People and vehicles in photos can be missed, and number plates have no detector of their own.
+- If the object model cannot load, walking photos are stored unblurred and only marked `no` in
+  `photos.csv`. They should not be stored at all.
+- Lamp reflections in glass, sun glare and sunlight bounced off mirrors have no passing test yet.
+- Heat and battery use have not been measured.
+
+**Planned:** a drive mode that records in the car and calculates afterwards.
+
+**Ideas:** correcting scale with laser meter readings, floor plans as PDF or DXF, a dataset of scans
+with measured dimensions.
+
+## Privacy
+
+Room Lidar has no server and uploads nothing itself. Scans hold homes, streets and faces, so never
+attach raw scans, photos or exact home locations to an issue. The ARCore and TensorFlow Lite libraries
+come from Google; ARCore has its own [terms](https://developers.google.com/ar/develop/terms).
+
+## Licence
+
+[Apache License 2.0](LICENSE), copyright 2026 Bemhreth Gezahegn. You may use, change and sell it if you
+keep the notices. Contributions are accepted under the same licence.
+
+Third-party parts are listed in [NOTICE](NOTICE). The ARCore SDK is **not** covered by this licence: the
+build downloads it from Google under Google's terms.
+
+`app/test.keystore` is a public test key, so anyone can sign an app with it. Never use it for a release.

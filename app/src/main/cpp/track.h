@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // The walked path, corrected with GPS, loops and known points.
 // The phone's own tracking is precise over metres but slowly drifts; GPS is rough but does
 // not drift. Solving for both together gives the best of each.

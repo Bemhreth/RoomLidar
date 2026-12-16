@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // What light tells us: reflections of the phone's own lamp and of the sun, and patches of
 // sunlight on the floor. Pure C++, no Android or OpenGL.
 #pragma once

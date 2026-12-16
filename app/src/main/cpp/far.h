@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // Distances beyond the depth camera's reach, by comparing pictures taken metres apart.
 #pragma once
 #include <vector>

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // Speaker and microphone access through AAudio, Android's native audio API.
 #pragma once
 #include <aaudio/AAudio.h>

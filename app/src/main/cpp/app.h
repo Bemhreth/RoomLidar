@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // Connects ARCore (camera, tracking, depth) and sound ranging to the scene.
 #pragma once
 #include <jni.h>

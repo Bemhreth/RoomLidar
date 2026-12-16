@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // Walls, floors and ceilings as surfaces: fills in plain areas the depth camera cannot
 // measure and finds the openings in them: doors, windows and mirrors. Pure C++.
 #pragma once

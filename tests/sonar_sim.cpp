@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // Simulates microphone recordings of a wall echo and checks the sound ranging.
 #include <cmath>
 #include <cstdio>

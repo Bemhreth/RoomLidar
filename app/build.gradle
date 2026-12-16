@@ -49,6 +49,17 @@ dependencies {
 task extractNativeLibraries() {
     outputs.upToDateWhen { false }
     doFirst {
+        // ARCore's C header has Google's own licence, so it is fetched instead of stored here.
+        // Keep this version and checksum in step with the ARCore dependency above.
+        def header = file("${arcoreLibs}/include/arcore_c_api.h")
+        def wanted = "aa21558d0ffe73e99d06cbf67a399841e3d9b5fdfec286fc91dcb948c3e3cd3d"
+        def sum = { java.security.MessageDigest.getInstance("SHA-256").digest(it).encodeHex().toString() }
+        if (!header.exists() || sum(header.bytes) != wanted) {
+            def data = new URL("https://raw.githubusercontent.com/google-ar/arcore-android-sdk/v1.58.0/libraries/include/arcore_c_api.h").bytes
+            if (sum(data) != wanted) throw new GradleException("arcore_c_api.h is not the expected version")
+            header.parentFile.mkdirs()
+            header.bytes = data
+        }
         configurations.natives.files.each { f ->
             copy {
                 from zipTree(f)

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // Sound ranging: the speaker plays a short chirp and the microphone hears it twice,
 // first directly from the speaker, then as an echo. The gap between the two gives the
 // distance, so audio latency cancels out. Pure C++, testable on a PC.

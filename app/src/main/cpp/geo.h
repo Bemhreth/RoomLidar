@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // Earth coordinates. Local frame: x = east, y = up, z = south, in metres around an origin.
 #pragma once
 #include <cmath>

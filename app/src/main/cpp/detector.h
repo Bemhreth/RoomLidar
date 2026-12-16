@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // Runs the object recognition model (MobileDet SSD, trained on COCO) on its own thread.
 #pragma once
 #include <atomic>

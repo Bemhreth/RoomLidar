@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // Recognising places, rooms and objects. Pure C++, no Android or OpenGL.
 #pragma once
 #include <string>

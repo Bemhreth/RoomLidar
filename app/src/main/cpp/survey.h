@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // Walking mode: everything collected on one walk, and the files made from it.
 #pragma once
 #include <deque>

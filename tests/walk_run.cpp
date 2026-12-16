@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // Plays a short walk along a simulated street through the real walking controller,
 // including its background thread and file writing.
 #define main walk_sim_main

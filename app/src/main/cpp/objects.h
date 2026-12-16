@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // Guesses what a scanned object is from its 3D shape and from what the camera model sees.
 #pragma once
 #include "places.h"

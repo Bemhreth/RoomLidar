@@ -1,6 +1,8 @@
 # Builds the app on GitHub. Open the finished run and download "RoomLidar-apk".
 name: Build APK
-on: [push, workflow_dispatch]
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -8,16 +10,10 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: 17 }
-      - name: Test the engine in a simulated house
-        run: |
-          S=app/src/main/cpp
-          CORE=$(echo $S/{recon,places,light,surfaces,objects,mapper}.cpp)
-          g++ -std=c++17 -O3 -I$S tests/house_sim.cpp $CORE $S/autopilot.cpp -o /tmp/house && /tmp/house
-          g++ -std=c++17 -O3 -I$S tests/light_sim.cpp $CORE $S/prepare.cpp -o /tmp/light && /tmp/light
-          WALK=$(echo $S/{recon,places,track,far,geo,jpeg,survey}.cpp)
-          g++ -std=c++17 -O3 -I$S tests/walk_sim.cpp $WALK -o /tmp/walk && /tmp/walk
-          g++ -std=c++17 -O3 -I$S tests/walk_run.cpp $WALK $S/walk.cpp -lpthread -o /tmp/walkrun && /tmp/walkrun
-          g++ -std=c++17 -O2 -I$S tests/sonar_sim.cpp $S/sonar.cpp -o /tmp/sonar && /tmp/sonar
+      - name: README matches the code
+        run: python3 tests/check_readme.py
+      - name: Test the engine in simulation
+        run: tests/run.sh
       - run: chmod +x gradlew && ./gradlew assembleDebug
       - uses: actions/upload-artifact@v4
         with:

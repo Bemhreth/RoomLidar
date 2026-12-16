@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // Runs a walk: decides when to take photos, measures far points and writes files in the
 // background, and hides people and vehicles in the photos.
 #pragma once

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // The app's memory: the map being scanned, all saved places, and the logic that works out
 // where the phone is. Pure C++, no Android or OpenGL.
 #pragma once

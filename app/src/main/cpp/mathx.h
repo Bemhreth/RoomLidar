@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // Tiny maths helpers. Matrices are column-major float[16], as OpenGL and ARCore use.
 #pragma once
 #include <cmath>

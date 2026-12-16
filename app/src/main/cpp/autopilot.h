@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // Chooses light, sound and depth source from what the phone currently sees.
 #pragma once
 #include <string>

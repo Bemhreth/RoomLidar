@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // Walking mode on simulated streets: path correction, long-range measuring and exports.
 #include <algorithm>
 #include <chrono>

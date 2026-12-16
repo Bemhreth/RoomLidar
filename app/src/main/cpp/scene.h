@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // Draws the scan with raw OpenGL ES 3 and owns the measurements and 3D viewer state.
 #pragma once
 #include <GLES3/gl3.h>

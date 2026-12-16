@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // Runs the real reconstruction and drawing code on a PC against a simulated room
 // (5.00 x 4.00 x 2.70 m, rotated 25 degrees, with a table), then checks the numbers.
 #include <EGL/egl.h>
