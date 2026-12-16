@@ -41,5 +41,8 @@ jobs:
           mv app-debug.apk "RoomLidar-$version.apk"
           sha256sum "RoomLidar-$version.apk" > "RoomLidar-$version.apk.sha256"
           # Marked as a pre-release while the app is signed with the public test key.
-          gh release create "v$version" "RoomLidar-$version.apk" "RoomLidar-$version.apk.sha256" \
-            --verify-tag --prerelease --title "Room Lidar $version (experimental)" --notes-file "docs/releases/v$version.md"
+          about=(--prerelease --title "Room Lidar $version (experimental)" --notes-file "docs/releases/v$version.md")
+          # The release already exists when it was started on GitHub's website.
+          gh release view "v$version" > /dev/null 2>&1 || gh release create "v$version" --verify-tag "${about[@]}"
+          gh release edit "v$version" "${about[@]}"
+          gh release upload "v$version" "RoomLidar-$version.apk" "RoomLidar-$version.apk.sha256" --clobber

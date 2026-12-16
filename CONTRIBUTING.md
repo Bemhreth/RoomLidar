@@ -36,9 +36,10 @@ homes or people, or exact home locations.**
 
 1. Raise `versionName` in `app/build.gradle` and the version in `README.md`.
 2. Write `docs/releases/vX.Y.md`. Say what was tested only in simulation.
-3. Merge to `main`, then run `git tag vX.Y && git push origin vX.Y`.
+3. Merge to `main`, then run `git tag vX.Y && git push origin vX.Y`, or choose *Releases > Draft a new
+   release* on GitHub, create the tag `vX.Y` there and publish it.
 
-GitHub tests and builds the tag and publishes the APK as a pre-release.
+GitHub tests and builds the tag, then adds the APK and the notes a few minutes later.
 
 ## Licence of contributions
 
