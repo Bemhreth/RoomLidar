@@ -233,7 +233,7 @@ std::string App::describe() const {
     s = t;
   }
   else if (!mapper.scanning) s = "Paused";
-  else if (w.map.full()) s = "Memory full: save this scan or forget it";
+  else if (w.map.full() || w.solid.full()) s = "Memory full: save this scan or forget it";
   else if (mapper.checking()) s = "Checking where I am...";
   else if (!depthOk_) s = "No depth support on this phone: sparse points only, rooms are not recognised";
   else if (w.map.points().size() < 3000) s = "Move the phone slowly sideways to start";
@@ -310,7 +310,7 @@ void App::readPicture(const ArCamera* camera, GrayImage* g, const M4* pose) {
       // About once a second the colour picture goes to the object model.
       int32_t planes = 0, ulen = 0, vlen = 0;
       ArImage_getNumberOfPlanes(session_, image, &planes);
-      if (pose && planes == 3 && mapper.here && !blink_.active && senses_.now >= nextDetect_ && detector_.ready()) {
+      if (pose && planes == 3) {
         ColourImage c;
         c.y = y; c.width = w; c.height = h; c.yStride = stride;
         ArImage_getPlaneData(session_, image, 1, &c.u, &ulen);
@@ -319,8 +319,22 @@ void App::readPicture(const ArCamera* camera, GrayImage* g, const M4* pose) {
         ArImage_getPlanePixelStride(session_, image, 1, &c.uvStep);
         int need = (h / 2 - 1) * c.uvStride + (w / 2 - 1) * c.uvStep + 1;
         if (c.u && c.v && ulen >= need && vlen >= need) {
-          detector_.submit(c, *g, *pose);
-          nextDetect_ = senses_.now + 1;
+          if (mapper.here && !blink_.active && senses_.now >= nextDetect_ && detector_.ready()) {
+            detector_.submit(c, *g, *pose);
+            nextDetect_ = senses_.now + 1;
+          }
+          const int cw = w / 2, ch = h / 2;
+          colour_.y = picture_;
+          colour_.u.resize(size_t(cw) * ch);
+          colour_.v.resize(size_t(cw) * ch);
+          for (int r = 0; r < ch; r++)
+            for (int x = 0; x < cw; x++) {
+              colour_.u[size_t(r) * cw + x] = c.u[size_t(r) * c.uvStride + size_t(x) * c.uvStep];
+              colour_.v[size_t(r) * cw + x] = c.v[size_t(r) * c.uvStride + size_t(x) * c.uvStep];
+            }
+          colour_.g = *g;
+          colour_.g.px = colour_.y.data();
+          colourNew_ = true;
         }
       }
     }
@@ -748,7 +762,8 @@ void App::readDepth(const ArCamera* camera, double now) {
         float kx = float(soft.width) / f.width, ky = float(soft.height) / f.height;
         soft.fx *= kx; soft.cx *= kx; soft.fy *= ky; soft.cy *= ky;
       }
-      mapper.onFrame(f, g, m, now, soft);
+      mapper.onFrame(f, g, m, now, soft, colourNew_ ? &colour_ : nullptr);
+      colourNew_ = false;
       if (smooth) ArImage_release(smooth);
       blink(camera, m, now);
       float w = facingWall(f);
@@ -837,7 +852,7 @@ void App::command(int id) {
     case 0: mapper.scanning = !mapper.scanning; break;
     case 1: scene.orbit = !scene.orbit; break;
     case 2: scene.showCamera = !scene.showCamera; break;
-    case 3: scene.colourByHeight = !scene.colourByHeight; break;
+    case 3: scene.look = Scene::Look((scene.look + 1) % 3); break;
     case 4: autopilot_.on = false; setLight(!torch_); break;
     case 5: scene.undoMeasure(); break;
     case 6:
@@ -860,6 +875,8 @@ void App::command(int id) {
 bool App::save(int fd) {
   FILE* f = fdopen(fd, "wb");
   if (!f) { close(fd); return false; }
-  bool ok = mapper.world.map.writePly(f, mapper.world.scale);
+  World& w = mapper.world;
+  w.solid.remesh(1 << 20, {});
+  bool ok = w.solid.triangles() ? w.solid.writePly(f, w.scale) : w.map.writePly(f, w.scale);
   return fclose(f) == 0 && ok;
 }

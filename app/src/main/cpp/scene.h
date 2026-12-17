@@ -18,7 +18,7 @@ class Scene {
   RoomBox all;                // box around the whole map
   bool orbit = false;         // false: through the camera, true: free 3D viewer
   bool showCamera = true;     // camera picture behind the points
-  bool colourByHeight = false;
+  enum Look { kSolidLook, kDistanceDots, kHeightDots } look = kSolidLook;
   float centre = 0;           // live distance at the crosshair, metres
 
 
@@ -45,6 +45,8 @@ class Scene {
   std::vector<Rect> taken_;    // labels already drawn in this picture
   float reach_ = 5, start_ = 0;  // distances covered by the colour scale
   void drawPoints();
+  void drawSolid();
+  float ceilingCut() const;   // height above which the 3D view hides things
   void drawBox(const Box& b, float w, const float c[4]);
   const Room* current() const;
   void quad(const float p[8], const float c[4]);
@@ -62,6 +64,9 @@ class Scene {
   std::vector<V3> measure_;   // consecutive pairs
   std::vector<Vertex2> tri_;
   GLuint camTex_ = 0, progCam_ = 0, progPts_ = 0, prog2d_ = 0;
+  struct Piece { GLuint vao = 0, vbo = 0, ibo = 0; GLsizei count = 0; int version = 0; };
+  std::unordered_map<uint64_t, Piece> pieces_;  // the surface on the graphics chip
+  GLuint progSolid_ = 0;
   GLuint estVao_ = 0, estVbo_ = 0;
   int estShown_ = -1;
   size_t estCount_ = 0;

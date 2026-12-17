@@ -8,6 +8,8 @@ Depth API; check your model at https://developers.google.com/ar/devices.
 1. Move the phone slowly **sideways**, not just turning on the spot: depth comes from movement.
 2. Show it all four walls, the floor and the ceiling. It then knows the room and its size.
 3. Walk through the door and carry on: the next room is added to the same place.
+   A light blue film covers everything already scanned. Fill the gaps, and look at furniture from
+   several sides, including the floor below you.
 4. Tap two points to measure between them. **3D view** shows rooms (R1, R2...) and objects.
 5. Close the app when you are done; the place is saved on the phone by itself.
 
@@ -16,9 +18,10 @@ Depth API; check your model at https://developers.google.com/ar/devices.
 | Pause / Scan | Stops or continues adding points |
 | 3D view / Live | Free 3D view of the map, or through the camera |
 | Auto | The app chooses light, sound and depth source (below) |
-| Save | Writes a `.ply` file for MeshLab, CloudCompare or Blender |
+| Save | Writes the surface as a coloured `.ply` model for MeshLab, CloudCompare or Blender |
 | Light, Sound | Switch them by hand; this turns Auto off |
-| Colour, Picture | Colour by distance or height; camera picture or black |
+| Look | Solid surface in real colours; dots by distance; dots by height |
+| Picture | Camera picture behind the scan, or black |
 | Undo | Removes the last measurement |
 | Name room | Names the room you are in |
 | Mark | Tap four corners of a mirror, window or door, then say what it is |
@@ -53,8 +56,8 @@ Bare white rooms and rooms that look identical are hard to tell apart.
 
 Depth on most phones comes from texture, so a plain wall gives none. If the wall around a blank area
 was measured, and ARCore's planes, its smoothed depth or the glow of the light agree, the area is
-filled in. Filled areas are **grey-violet**: they are estimated, not measured, and are not saved in
-the `.ply` file.
+filled in. Filled areas are **grey-violet**: they are estimated, not measured. Those the surface
+itself fills are exported in grey; the extra dots are not exported.
 
 ### Doors, windows and mirrors
 

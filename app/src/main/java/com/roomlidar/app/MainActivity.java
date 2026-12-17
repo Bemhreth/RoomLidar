@@ -104,7 +104,7 @@ public class MainActivity extends Activity implements GLSurfaceView.Renderer, Wa
         button(a, "Save", this::pickFile);
         button(b, "Light", () -> { send(LIGHT); setAuto(false); });
         button(b, "Sound", this::toggleSound);
-        button(b, "Colour", () -> send(COLOUR));
+        button(b, "Look", () -> send(COLOUR));
         button(b, "Picture", () -> send(CAMERA));
         button(c, "Undo", () -> send(UNDO));
         button(c, "Name room", this::nameRoom);

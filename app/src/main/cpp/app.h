@@ -87,6 +87,8 @@ class App {
   Autopilot autopilot_;
   Autopilot::In senses_;
   std::vector<uint8_t> picture_;
+  FarFrame colour_;            // the latest picture in colour, for the surface
+  bool colourNew_ = false;
   double nextPicture_ = 0, nextPlanes_ = 0, nextSun_ = 0, nextDetect_ = 0;
   std::atomic<int> question_{0};
 

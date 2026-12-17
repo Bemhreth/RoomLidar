@@ -59,6 +59,36 @@ void main() {
   if (dot(p, p) > 1.0) discard;
   o = vec4(vCol, 1.0);
 })";
+const char* kSolidVs = R"(#version 300 es
+layout(location=0) in vec3 aPos;
+layout(location=1) in vec4 aNormal;
+layout(location=2) in vec4 aCol;
+uniform mat4 uViewProj;
+uniform vec3 uEye;
+out vec3 vCol;
+out float vY;
+void main() {
+  gl_Position = uViewProj * vec4(aPos, 1.0);
+  vec3 n = normalize(aNormal.xyz + vec3(0.0, 1e-4, 0.0));
+  // Mostly the real colour, with soft light so that edges and shapes stay visible.
+  float light = 0.72 + 0.18 * abs(dot(n, normalize(uEye - aPos))) + 0.14 * n.y;
+  vec3 c = mix(vec3(0.55, 0.5, 0.75), aCol.rgb, clamp(aCol.a * 1.3, 0.0, 1.0));  // guessed areas turn violet
+  vCol = c * light;
+  vY = aPos.y;
+})";
+const char* kSolidFs = R"(#version 300 es
+precision mediump float;
+in vec3 vCol;
+in float vY;
+uniform highp float uCut;
+uniform vec4 uTint;   // w: how much of the real colour is replaced
+uniform float uAlpha;
+out vec4 o;
+void main() {
+  if (vY > uCut) discard;
+  float grey = dot(vCol, vec3(0.3, 0.59, 0.11));
+  o = vec4(mix(vCol, uTint.rgb * (0.6 + 0.6 * grey), uTint.w), uAlpha);
+})";
 const char* k2dVs = R"(#version 300 es
 layout(location=0) in vec2 aPos;
 layout(location=1) in vec4 aCol;
@@ -122,6 +152,8 @@ bool Scene::initGl() {
   progCam_ = program(kCamVs, kCamFs);
   progPts_ = program(kPtsVs, kPtsFs);
   prog2d_ = program(k2dVs, k2dFs);
+  progSolid_ = program(kSolidVs, kSolidFs);
+  pieces_.clear();
 
   glGenTextures(1, &camTex_);
   glBindTexture(GL_TEXTURE_EXTERNAL_OES, camTex_);
@@ -149,7 +181,7 @@ bool Scene::initGl() {
 
   glGenVertexArrays(1, &dynVao_);
   glGenBuffers(1, &dynVbo_);
-  return progCam_ && progPts_ && prog2d_;
+  return progCam_ && progPts_ && prog2d_ && progSolid_;
 }
 
 void Scene::orbitCamera(M4* view, M4* proj) {
@@ -170,7 +202,7 @@ void Scene::orbitCamera(M4* view, M4* proj) {
   V3 target = (lo + hi) * 0.5f;
   float size = std::min(1500.f, std::max(2.f, length(hi - lo)));
   float aspect = float(w_) / h_;
-  float fov = 0.9f, dist = size * 0.62f / std::tan(fov / 2) / std::min(1.f, aspect * 1.2f) * zoom_;
+  float fov = 0.9f, dist = size * 0.55f / std::tan(fov / 2) / std::min(1.f, aspect * 1.2f) * zoom_;
   V3 eye = target + V3{std::cos(pitch_) * std::sin(yaw_), std::sin(pitch_),
                        std::cos(pitch_) * std::cos(yaw_)} * dist;
   *view = rigidInverse(cameraPose(eye, target, {0, 1, 0}));
@@ -209,6 +241,8 @@ void Scene::draw(const M4& view, const M4& proj, const float* uv) {
     glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, nullptr);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
   }
+  world->solid.remesh(2, eye_);
+  if (look == kSolidLook && !world->solid.empty()) drawSolid();
   drawPoints();
 
   char t[64];
@@ -318,6 +352,76 @@ void Scene::drawBox(const Box& b, float w, const float c[4]) {
       if (!(i & bit)) line3(b.corner(i), b.corner(i | bit), w, c);
 }
 
+float Scene::ceilingCut() const {
+  // Looking down into the room: hide the ceiling so the inside is visible.
+  const Room* r = current();
+  float lo = r ? r->box.y0 : all.valid ? all.minY : -1.5f, hi = r ? r->box.y1 : all.valid ? all.maxY : 1.5f;
+  return orbit && pitch_ > 0.35f && hi - lo > 1.5f && (r || all.valid) ? hi - 0.2f : 1e6f;
+}
+
+void Scene::drawSolid() {
+  const auto& chunks = world->solid.chunks();
+  for (auto it = pieces_.begin(); it != pieces_.end();) {  // left over from another map
+    if (chunks.count(it->first)) { ++it; continue; }
+    glDeleteVertexArrays(1, &it->second.vao);
+    glDeleteBuffers(1, &it->second.vbo);
+    glDeleteBuffers(1, &it->second.ibo);
+    it = pieces_.erase(it);
+  }
+  for (auto& c : chunks) {
+    Piece& p = pieces_[c.first];
+    if (p.version == c.second.version) continue;
+    p.version = c.second.version;
+    p.count = GLsizei(c.second.i.size());
+    if (!p.vao) {
+      glGenVertexArrays(1, &p.vao);
+      glGenBuffers(1, &p.vbo);
+      glGenBuffers(1, &p.ibo);
+    }
+    glBindVertexArray(p.vao);
+    glBindBuffer(GL_ARRAY_BUFFER, p.vbo);
+    glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(c.second.v.size() * sizeof(MeshVertex)), c.second.v.data(), GL_DYNAMIC_DRAW);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, p.ibo);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, GLsizeiptr(c.second.i.size() * 2), c.second.i.data(), GL_DYNAMIC_DRAW);
+    for (GLuint i = 0; i < 3; i++) glEnableVertexAttribArray(i);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(MeshVertex), nullptr);
+    glVertexAttribPointer(1, 4, GL_BYTE, GL_TRUE, sizeof(MeshVertex), (void*)offsetof(MeshVertex, n));
+    glVertexAttribPointer(2, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(MeshVertex), (void*)offsetof(MeshVertex, c));
+  }
+  glUseProgram(progSolid_);
+  glUniformMatrix4fv(glGetUniformLocation(progSolid_, "uViewProj"), 1, GL_FALSE, viewProj_.m);
+  glUniform3f(glGetUniformLocation(progSolid_, "uEye"), eye_.x, eye_.y, eye_.z);
+  glUniform1f(glGetUniformLocation(progSolid_, "uCut"), ceilingCut());
+  // Over the camera picture the surface is a light blue film: painted means scanned.
+  const bool film = !orbit && showCamera;
+  glUniform4f(glGetUniformLocation(progSolid_, "uTint"), 0.35f, 0.8f, 1, film ? 0.85f : 0);
+  glUniform1f(glGetUniformLocation(progSolid_, "uAlpha"), film ? 0.35f : 1);
+  glEnable(GL_DEPTH_TEST);
+  glDepthFunc(GL_LEQUAL);
+  // Only the side facing the room exists, so walls between us and the room are see-through.
+  glEnable(GL_CULL_FACE);
+  auto all_ = [&] {
+    for (auto& p : pieces_) {
+      if (!p.second.count) continue;
+      glBindVertexArray(p.second.vao);
+      glDrawElements(GL_TRIANGLES, p.second.count, GL_UNSIGNED_SHORT, nullptr);
+    }
+  };
+  glDisable(GL_BLEND);
+  if (film) {  // nearest surface first, so the film is equally thin everywhere
+    glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+    all_();
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+  }
+  all_();
+  glDisable(GL_CULL_FACE);
+  glDisable(GL_BLEND);
+  glDepthFunc(GL_LESS);
+  glBindVertexArray(0);
+}
+
 void Scene::drawPoints() {
   const ReconMap& map = world->map;
   const auto& pts = map.points();
@@ -339,17 +443,15 @@ void Scene::drawPoints() {
   glUseProgram(progPts_);
   glUniformMatrix4fv(glGetUniformLocation(progPts_, "uViewProj"), 1, GL_FALSE, viewProj_.m);
   glUniform3f(glGetUniformLocation(progPts_, "uEye"), eye_.x, eye_.y, eye_.z);
-  // Looking down into the room: hide the ceiling so the inside is visible.
   const Room* r = current();
   float lo = r ? r->box.y0 : all.valid ? all.minY : -1.5f, hi = r ? r->box.y1 : all.valid ? all.maxY : 1.5f;
-  bool cut = orbit && pitch_ > 0.35f && hi - lo > 1.5f && (r || all.valid);
-  glUniform4f(glGetUniformLocation(progPts_, "uRange"), lo, hi, cut ? hi - 0.2f : 1e6f,
-              colourByHeight ? 1.f : 0.f);
+  glUniform4f(glGetUniformLocation(progPts_, "uRange"), lo, hi, ceilingCut(), look == kHeightDots ? 1.f : 0.f);
   glUniform2f(glGetUniformLocation(progPts_, "uSize"),
               ReconMap::kVoxel * 1.3f * proj_.m[5] * h_ * 0.5f, ReconMap::kMinHits);
   glUniform2f(glGetUniformLocation(progPts_, "uDist"), start_, reach_);
   glUniform4f(glGetUniformLocation(progPts_, "uPlain"), 0, 0, 0, 0);
-  glDrawArrays(GL_POINTS, 0, GLsizei(pts.size()));
+  // Places from older versions and phones without depth only have dots.
+  if (look != kSolidLook || world->solid.empty()) glDrawArrays(GL_POINTS, 0, GLsizei(pts.size()));
 
   // Filled-in surfaces are grey-violet, so they are never mistaken for measured points.
   if (estimated && estShown_ != estimatedVersion) {
@@ -493,7 +595,7 @@ bool Scene::ray(float px, float py, V3* origin, V3* dir) const {
 }
 void Scene::tap(float px, float py) {
   V3 o, d, hit;
-  if (ray(px, py, &o, &d) && world->map.pick(o, d, &hit)) measure_.push_back(hit);
+  if (ray(px, py, &o, &d) && (world->solid.pick(o, d, &hit) || world->map.pick(o, d, &hit))) measure_.push_back(hit);
 }
 void Scene::drag(float dx, float dy) {
   yaw_ -= dx * 0.006f;

@@ -270,6 +270,15 @@ int main() {
   if (mir) ok("mirror size 1.20 x 1.40", std::fabs(mir->w.length - 1.2f) < 0.16f && std::fabs(mir->w.height - 1.4f) < 0.16f, "%.2f x %.2f", mir->w.length, mir->w.height);
   size_t left = countGhosts();
   ok("reflected room removed from the map", ghosts > 2000 && left < ghosts / 50, "%.0f -> %.0f points", ghosts, left);
+  m.world.solid.remesh(1 << 20, {});
+  size_t bad = 0, kept = 0;
+  for (auto& c : m.world.solid.chunks())
+    for (auto& v : c.second.v) {
+      V3 w = transform(first, {v.x, v.y, v.z});
+      bad += w.z > 2.3f;
+      kept += w.z <= 2.1f;
+    }
+  ok("reflected room removed from the surface", bad * 200 < kept, "%.0f of %.0f vertices", bad, kept);
   ok("window recognised", win && win->kind == kWindow, "%.0f %% sure", win ? win->sure * 100 : 0);
   if (win) ok("window size 1.40 x 1.10", std::fabs(win->w.length - 1.4f) < 0.12f && std::fabs(win->w.height - 1.1f) < 0.12f, "%.2f x %.2f", win->w.length, win->w.height);
   ok("window traced from the sun patch", win && win->sunPatch > 0 && m.sunChecked(), "%.0f times", win ? win->sunPatch : 0);
@@ -280,6 +289,7 @@ int main() {
     for (float y = BLANK.y0 + 0.05f; y < BLANK.y1; y += 0.1f) {
       V3 c = transform(rigidInverse(first), V3{-2.5f, y, z});
       bool hit = m.world.map.measured(c, transform(rigidInverse(first), V3{-1.5f, y, z}) - c);
+      hit |= m.world.solid.covers(c);  // the surface fills plain areas from smoothed depth
       for (V3 p : m.estimated) hit |= length(p - c) < 0.08f;
       cells++;
       fill += hit;
@@ -340,6 +350,8 @@ int main() {
   }
   ok("place recognised again", again.recognised);
   const Opening* mir2 = at(again, first, {-0.6f, FL + 1.2f, 2});
+  again.world.solid.remesh(1 << 20, {});
+  ok("surface remembered", again.world.solid.triangles() * 10 > m.world.solid.triangles() * 9, "%.0f of %.0f triangles", again.world.solid.triangles(), m.world.solid.triangles());
   ok("mirror, window, door remembered", mir2 && mir2->kind == kMirror && again.world.surf.openings.size() == count, "%.0f openings", again.world.surf.openings.size());
   Item* t2 = nullptr;
   for (auto& i : again.world.items) if (i.label == lTable) t2 = &i;

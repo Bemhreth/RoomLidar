@@ -7,6 +7,7 @@
 namespace {
 const M4 kIdentity{{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}};
 constexpr uint32_t kMagic = 0x324C4D52;  // file format marker
+constexpr uint32_t kSurface = 0x34444C53;  // marks the surface, added in version 5
 constexpr uint32_t kExtra = 0x33545845;  // marks the part added in version 3
 
 float turn(const M4& a, const M4& b) {  // angle between two upright transforms
@@ -66,6 +67,8 @@ bool Mapper::writeWorld(const World& w, const std::string& path) {
     fwrite(&i.sure, 4, 1, f); fwrite(i.votes, 4, 16, f); fwrite(i.shape, 4, 16, f);
   }
   ok = w.surf.write(f) && ok;
+  u32(kSurface);
+  ok = w.solid.write(f) && ok;
   ok = fclose(f) == 0 && ok;
   // Replace the old file only once the new one is complete.
   if (!ok || rename(tmp.c_str(), path.c_str()) != 0) { unlink(tmp.c_str()); return false; }
@@ -121,6 +124,8 @@ bool Mapper::readWorld(const std::string& path, World* w, bool viewsOnly) {
         get(&i.sure, 4); get(i.votes, 64); get(i.shape, 64);
       }
       ok = ok && w->surf.read(f);
+      uint32_t solid = 0;
+      if (ok && fread(&solid, 4, 1, f) == 1 && solid == kSurface) ok = w->solid.read(f);
     }
     w->file = path;
   }
@@ -162,6 +167,7 @@ void Mapper::forgetHere() {
   for (auto& f : obsolete_) unlink(f.c_str());
   obsolete_.clear();
   world.map.clear();
+  world.solid.clear();
   world.views.clear();
   world.rooms.clear();
   world.items.clear();
@@ -208,7 +214,7 @@ void Mapper::beginSession() {
 }
 
 // ---------------------------------------------------------------- every depth frame
-void Mapper::onFrame(const DepthFrame& depth, const GrayImage& gray, const M4& pose, double now, const DepthFrame& soft) {
+void Mapper::onFrame(const DepthFrame& depth, const GrayImage& gray, const M4& pose, double now, const DepthFrame& soft, FarFrame* colour) {
   now_ = now;
   if (start_ < 0) {
     start_ = now;
@@ -231,6 +237,18 @@ void Mapper::onFrame(const DepthFrame& depth, const GrayImage& gray, const M4& p
   lastSession_ = at;
 
   M4 mapPose = mul(toMap, pose);
+  if (scanning && !checking() && (knownShare < 0.95f || ++skipped_ % 3 == 0)) {
+    CleanDepth clean = cleanDepth(depth, soft, mapPose, world.map.panes);
+    M4 step;
+    float size = 1;
+    // Line the picture up with the surface so far. This also removes slow tracking drift.
+    if (world.solid.align(clean, mapPose, &step, &size)) {
+      toMap = mul(step, toMap);
+      mapPose = mul(toMap, pose);
+    }
+    if (colour) colour->pose = mapPose;
+    world.solid.integrate(clean, mapPose, size, colour);
+  }
   V3 eye{mapPose.m[12], mapPose.m[13], mapPose.m[14]};
   V3 dir{-mapPose.m[8], -mapPose.m[9], -mapPose.m[10]};
 
@@ -361,6 +379,7 @@ void Mapper::adopt(int place, const M4& sessionToPlace) {
 
   M4 move = mul(sessionToPlace, rigidInverse(toMap));  // current map -> saved place
   old.map.absorb(world.map, move);
+  old.solid.absorb(world.solid, move);
   for (auto& k : world.views) {
     k.eye = transform(move, k.eye);
     k.dir = transform(move, k.dir) - V3{move.m[12], move.m[13], move.m[14]};
@@ -459,7 +478,9 @@ void Mapper::updateRooms(V3 eye, double time) {
           // Most of the object is gone, so the rest is only what could not be checked yet.
           Box gone = before->box;
           gone.y0 = mine->box.y0 + 0.08f;
-          world.map.erase([&](V3 p) { return gone.contains(p, 0.08f) && p.y > gone.y0; });
+          auto rest = [&](V3 p) { return gone.contains(p, 0.08f) && p.y > gone.y0; };
+          world.map.erase(rest);
+          world.solid.erase(rest);
           continue;
         }
         if (b.volume() < before->box.volume()) t.box = before->box;
@@ -485,6 +506,8 @@ void Mapper::updateRooms(V3 eye, double time) {
   world.surf.findOpenings(copy, world.map, world.rooms, eye);
   applyPanes();
   estimated = world.surf.estimated(world.map);
+  // The surface may reach there by now.
+  estimated.erase(std::remove_if(estimated.begin(), estimated.end(), [&](V3 p) { return world.solid.covers(p); }), estimated.end());
   estimatedVersion++;
 }
 
@@ -507,7 +530,7 @@ void Mapper::applyPanes() {
     for (auto& v : world.views)
       if (r->box.contains(v.eye)) eyes.push_back(v.eye);
     for (V3 t : trail_) if (r->box.contains(t)) eyes.push_back(t);
-    world.map.erase([&](V3 p) {
+    auto behind = [&](V3 p) {
       float d = o.distance(p);
       if (d > -0.08f || d < -12) return false;
       for (auto& q : world.rooms) if (q.id != o.room && q.box.contains(p, 0.1f)) return false;
@@ -515,7 +538,9 @@ void Mapper::applyPanes() {
       if (o.kind == kMirror && r->box.contains(p - o.w.n * (2 * d), 0.15f)) return true;
       for (V3 e : eyes) if (o.crosses(e, p, 0.1f)) return true;
       return false;
-    });
+    };
+    world.map.erase(behind);
+    world.solid.erase(behind);
   }
 }
 

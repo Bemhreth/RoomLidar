@@ -4,11 +4,13 @@
 #pragma once
 #include <string>
 #include <vector>
+#include "fusion.h"
 #include "objects.h"
 #include "surfaces.h"
 
 struct World {
-  ReconMap map;
+  ReconMap map;               // dots: used for finding rooms, objects and openings
+  Fusion solid;               // the surface that is shown, measured and exported
   std::vector<Keyframe> views;
   std::vector<Room> rooms;
   std::vector<Item> items;
@@ -31,8 +33,9 @@ class Mapper {
   bool save();                // remember the current place
 
   // pose is camera-to-session. gray may have px == null, soft may have depth == null.
+  // colour may be null; its pose is filled in here.
   void onFrame(const DepthFrame& depth, const GrayImage& gray, const M4& pose, double now,
-               const DepthFrame& soft = DepthFrame());
+               const DepthFrame& soft = DepthFrame(), FarFrame* colour = nullptr);
   // A point on a flat surface found by ARCore, in session coordinates.
   void flatPoint(V3 p, V3 n) { world.surf.flatPoint(transform(toMap, p), turnToMap(n)); }
 
@@ -125,6 +128,7 @@ class Mapper {
   struct Applied { int id, kind; float area; };
   std::vector<Applied> applied_;  // openings whose reflections were cleared
   size_t nextShape_ = 0;
+  int skipped_ = 0;
   Room pending_;
   int pendingCount_ = 0;
 };

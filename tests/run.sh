@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds and runs the simulations on a Linux PC. No phone or Android SDK needed.
 #   tests/run.sh            everything except drawing
-#   tests/run.sh house      one test: house, light, walk_sim, walk_run, sonar, draw
+#   tests/run.sh house      one test: surface, house, light, walk_sim, walk_run, sonar, draw
 #   SANITIZE=1 tests/run.sh with memory and undefined-behaviour checks
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -10,7 +10,7 @@ OUT=$(mktemp -d)
 trap 'rm -rf "$OUT"' EXIT
 FLAGS=(-std=c++17 -O3 -Wall "-I$S")
 [ -n "${SANITIZE:-}" ] && FLAGS+=(-fsanitize=address,undefined -fno-sanitize-recover=all)
-ROOM="$S/recon.cpp $S/places.cpp $S/light.cpp $S/surfaces.cpp $S/objects.cpp"
+ROOM="$S/recon.cpp $S/fusion.cpp $S/far.cpp $S/places.cpp $S/light.cpp $S/surfaces.cpp $S/objects.cpp"
 WALK="$S/recon.cpp $S/places.cpp $S/track.cpp $S/far.cpp $S/geo.cpp $S/jpeg.cpp $S/survey.cpp"
 
 build_and_run() {  # name, then sources and libraries
@@ -21,6 +21,7 @@ build_and_run() {  # name, then sources and libraries
 }
 run() {
   case $1 in
+    surface)  build_and_run surface tests/surface_sim.cpp $S/fusion.cpp $S/recon.cpp $S/far.cpp $S/places.cpp ;;
     house)    build_and_run house tests/house_sim.cpp $ROOM $S/mapper.cpp $S/autopilot.cpp ;;
     light)    build_and_run light tests/light_sim.cpp $ROOM $S/mapper.cpp $S/prepare.cpp ;;
     walk_sim) build_and_run walk_sim tests/walk_sim.cpp $WALK ;;
@@ -30,5 +31,5 @@ run() {
     *) echo "unknown test: $1" >&2; exit 2 ;;
   esac
 }
-for t in "${@:-house light walk_sim walk_run sonar}"; do for one in $t; do run "$one"; done; done
+for t in "${@:-surface house light walk_sim walk_run sonar}"; do for one in $t; do run "$one"; done; done
 echo "All requested tests passed."

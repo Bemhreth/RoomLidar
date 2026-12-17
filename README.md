@@ -5,7 +5,7 @@
 
 An Android app that measures the world with an ordinary phone, no lidar sensor needed. It has two modes:
 
-- **Rooms:** builds a coloured 3D point cloud, works out room sizes, recognises places it has seen,
+- **Rooms:** rebuilds a room as a solid surface in real colours, works out room sizes, recognises places it has seen,
   and finds doors, windows, mirrors and furniture.
 - **Walk outside:** collects street data for maps: long-range 3D points, GPS-tagged photos, and tagged
   road features, exported as GeoJSON and LAS.
@@ -13,7 +13,7 @@ An Android app that measures the world with an ordinary phone, no lidar sensor n
 The engine is plain C++17 with no Android in it, so you can change and test most of it **on a Linux PC
 without a phone**.
 
-**Version 4.0** · [Download](https://github.com/Bemhreth/RoomLidar/releases) · [User guide](docs/USER_GUIDE.md) · [How to contribute](CONTRIBUTING.md)
+**Version 5.0** · [Download](https://github.com/Bemhreth/RoomLidar/releases) · [User guide](docs/USER_GUIDE.md) · [How to contribute](CONTRIBUTING.md)
 
 > **Status: experimental.** Accuracy has only been measured in simulation. Comparisons with a tape
 > measure, laser meter or surveyed points are the most useful thing you can contribute.
@@ -44,6 +44,7 @@ flowchart TD
   UI["Java: buttons, permissions, GPS"] --> JNI[jni.cpp] --> APP["app.cpp: ARCore session, one call per frame"]
   APP --> MAP["mapper.cpp: rooms mode"]
   APP --> WALK["walk.cpp: walking mode"]
+  MAP --> FUSION["fusion.cpp: solid surface"]
   MAP --> RECON["recon.cpp: point map"]
   MAP --> PLACES["places.cpp: recognition, rooms"]
   MAP --> SURF["surfaces.cpp, light.cpp: walls, glass, mirrors"]
@@ -71,6 +72,7 @@ thread is stopped, and small thread-safe reads such as `status`.
 
 | File | Job | Test |
 |---|---|---|
+| `fusion.cpp` | The surface you see: lines pictures up, averages them, builds triangles, colours | `surface`, `draw` |
 | `recon.cpp` | Depth to points, noise removal, scan memory, tap picking, PLY | `house`, `draw` |
 | `places.cpp` | Recognising views, finding rooms and separate objects | `house` |
 | `mapper.cpp` | Saved places, position, joining maps, questions to the user | `house`, `light` |
@@ -107,6 +109,7 @@ C++ is in `app/src/main/cpp`, Java in `app/src/main/java/com/roomlidar/app`.
 
 | File | Simulates |
 |---|---|
+| `surface_sim.cpp` | Realistically bad depth and drifting tracking: how exact is the surface? |
 | `house_sim.cpp` | Two-room house: recognition, rooms, scan memory, moved furniture, joining places |
 | `light_sim.cpp` | Mirror, sunlit window, door, plain wall, table and chair |
 | `walk_sim.cpp` | Path correction, long-range points, export files |
@@ -114,11 +117,22 @@ C++ is in `app/src/main/cpp`, Java in `app/src/main/java/com/roomlidar/app`.
 | `sonar_sim.cpp` | Wall echoes in noise |
 | `host_sim.cpp` | Drawing and measuring. Needs `libegl-dev libgles-dev libgl1-mesa-dri`; run `tests/run.sh draw` |
 
+### Two maps of the same room
+
+`Fusion` holds the **surface** that is shown, measured and exported. Each depth picture is first lined
+up with it (shift, turn, depth scale), then averaged into a signed distance field with 4 cm cells.
+`ReconMap` holds **dots**, which the room, object and opening detection work on. Deleting something, such
+as a mirror's reflection, must be done in both.
+
+In `surface_sim`, with 2.5 % scale errors, waves, smeared edges and 8 cm of drift, the surface is 1.6 cm
+off on average; the dots are 3.8 cm off.
+
 ## Where to change things
 
 | You want to | Start at |
 |---|---|
-| Tune range, voxel size or confidence | Constants at the top of `ReconMap` in `recon.h` |
+| Tune surface detail, smoothing or memory | Constants in `Fusion` in `fusion.h`, weights in `cleanDepth` |
+| Tune range or confidence for points | Constants at the top of `ReconMap` in `recon.h` |
 | Add a road tag | `TagKind` in `survey.h`, `kKeys` in `survey.cpp`, `TAGS` in `WalkTools.java`, all in the same order. Ground-level tags also go into `flat` in `App::placeTag` |
 | Change how mirrors and windows are decided | `Opening::judge` in `surfaces.cpp` |
 | Teach it another object shape | `shapeScores` in `objects.cpp` |
@@ -142,7 +156,11 @@ C++ is in `app/src/main/cpp`, Java in `app/src/main/java/com/roomlidar/app`.
 - If the object model cannot load, walking photos are stored unblurred and only marked `no` in
   `photos.csv`. They should not be stored at all.
 - Lamp reflections in glass, sun glare and sunlight bounced off mirrors have no passing test yet.
-- Heat and battery use have not been measured.
+- Heat and battery use have not been measured. Surface fusion adds work for every depth picture.
+- Joining a scan with a remembered place takes a moment and can make the picture stutter once.
+- Details smaller than about 4 cm, such as chair legs and cables, are lost or rounded.
+- Places saved before version 5 only have dots until they are scanned again.
+- Walking mode still shows and exports points, not a surface.
 
 **Planned:** a drive mode that records in the car and calculates afterwards.
 

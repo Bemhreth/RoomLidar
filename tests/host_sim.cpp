@@ -102,6 +102,20 @@ int main() {
     f.width = DW; f.height = DH; f.fx = f.fy = F; f.cx = DW / 2; f.cy = DH / 2;
     auto t0 = std::chrono::steady_clock::now();
     world.map.integrate(f, pose);
+    FarFrame c;  // colour picture: a pattern fixed to the room
+    c.y.resize(DW * DH); c.u.assign(DW / 2 * DH / 2, 128); c.v.assign(DW / 2 * DH / 2, 128);
+    for (int v = 0; v < DH; v++)
+      for (int u = 0; u < DW; u++) {
+        V3 q{(u + 0.5f - DW / 2) / F, (DH / 2 - v - 0.5f) / F, -1};
+        V3 d{pose.m[0] * q.x + pose.m[4] * q.y + pose.m[8] * q.z, pose.m[1] * q.x + pose.m[5] * q.y + pose.m[9] * q.z, pose.m[2] * q.x + pose.m[6] * q.y + pose.m[10] * q.z};
+        V3 p = rotY(eye + d * trace(eye, d), -YAW);
+        bool table = p.y > FLOOR + 0.05f && p.y < FLOOR + 0.8f && p.x > 0.5f && p.x < 1.9f && std::fabs(p.z) < 0.5f, floor = p.y < FLOOR + 0.05f;
+        c.y[v * DW + u] = uint8_t(table ? 90 : floor ? 120 + 25 * ((int(p.x * 3 + 99) + int(p.z * 3 + 99)) & 1) : 200);
+        if (u % 2 == 0 && v % 2 == 0) { size_t k = v / 2 * (DW / 2) + u / 2; c.u[k] = table ? 95 : floor ? 110 : 125; c.v[k] = table ? 165 : floor ? 145 : 130; }
+      }
+    c.g = {c.y.data(), DW, DH, DW, F, F, DW / 2, DH / 2};
+    c.pose = pose;
+    world.solid.integrate(cleanDepth(f, DepthFrame(), pose, {}), pose, 1, i % 3 ? nullptr : &c);
     integrateMs += std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count();
     s.centre = centreDistance(f);
   }
@@ -131,6 +145,7 @@ int main() {
     check(tilted ? "angled wall rejected" : "square wall distance", facingWall(f), tilted ? 0 : 1.5f, 0.02f);
   }
 
+  world.solid.remesh(1 << 20, {});
   // Through-the-camera view, then measure the table's long top edge by tapping it.
   V3 eye = rotY({-0.9f, 0.1f, -0.9f}, YAW), look = rotY({1.2f, FLOOR + 0.75f, 0}, YAW);
   M4 view = rigidInverse(cameraPose(eye, look, {0, 1, 0})), proj = perspective(1.2f, float(SW) / SH, 0.05f, 100);
@@ -176,6 +191,10 @@ int main() {
   for (int i = 0; i < 9000; i++)
     world.map.addPoint({300 + 3 * uni(rng), 2 * uni(rng), -200 + 3 * uni(rng)}, 5);
   s.all = world.map.estimateRoom();
+  s.showCamera = false;
+  s.draw(view, proj, nullptr);
+  save("inside.ppm", SW, SH);
+  s.showCamera = true;
   s.orbit = true;
   s.draw(view, proj, nullptr);
   save("room3d.ppm", SW, SH);
